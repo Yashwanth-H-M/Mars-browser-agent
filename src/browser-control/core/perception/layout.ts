@@ -312,11 +312,7 @@ export function isNativeControl(node: LayoutNode): boolean {
 }
 
 /** The layout signals for one node: why it looks actionable, or null. */
-export function layoutSignal(
-  node: LayoutNode,
-  parent: LayoutNode | undefined,
-  doc?: LayoutDocument,
-): string | null {
+export function layoutSignal(node: LayoutNode, parent: LayoutNode | undefined, doc?: LayoutDocument): string | null {
   if (node.tag === 'body' || node.tag === 'html' || node.tag === 'label') return null;
   if (isNativeControl(node)) return 'native control';
   if ('contenteditable' in node.attrs && node.attrs.contenteditable !== 'false') return 'contenteditable';

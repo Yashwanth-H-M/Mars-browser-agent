@@ -7,21 +7,30 @@ import type { ONode } from '../perception/outline';
 describe('resolveTarget semantic matching', () => {
   it('does not match elements with empty names when searching for a named target', async () => {
     const registry = new RefRegistry('bxp');
-    const r1 = registry.assign(
-      { tabId: 1, sessionId: 's1', frameId: 'f1', loaderId: 'l1', backendNodeId: 1 },
-      'ax',
-      { role: 'link', name: '', tag: 'a', text: '', nth: null, context: null },
-    );
-    const r2 = registry.assign(
-      { tabId: 1, sessionId: 's1', frameId: 'f1', loaderId: 'l1', backendNodeId: 2 },
-      'ax',
-      { role: 'link', name: '', tag: 'a', text: '', nth: null, context: null },
-    );
-    const r3 = registry.assign(
-      { tabId: 1, sessionId: 's1', frameId: 'f1', loaderId: 'l1', backendNodeId: 3 },
-      'ax',
-      { role: 'clickable', name: '', tag: 'div', text: '', nth: null, context: null },
-    );
+    const r1 = registry.assign({ tabId: 1, sessionId: 's1', frameId: 'f1', loaderId: 'l1', backendNodeId: 1 }, 'ax', {
+      role: 'link',
+      name: '',
+      tag: 'a',
+      text: '',
+      nth: null,
+      context: null,
+    });
+    const r2 = registry.assign({ tabId: 1, sessionId: 's1', frameId: 'f1', loaderId: 'l1', backendNodeId: 2 }, 'ax', {
+      role: 'link',
+      name: '',
+      tag: 'a',
+      text: '',
+      nth: null,
+      context: null,
+    });
+    const r3 = registry.assign({ tabId: 1, sessionId: 's1', frameId: 'f1', loaderId: 'l1', backendNodeId: 3 }, 'ax', {
+      role: 'clickable',
+      name: '',
+      tag: 'div',
+      text: '',
+      nth: null,
+      context: null,
+    });
     const r10 = registry.assign(
       { tabId: 1, sessionId: 's1', frameId: 'f1', loaderId: 'l1', backendNodeId: 10 },
       'layout',
