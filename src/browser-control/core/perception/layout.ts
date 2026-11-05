@@ -312,13 +312,18 @@ export function isNativeControl(node: LayoutNode): boolean {
 }
 
 /** The layout signals for one node: why it looks actionable, or null. */
-export function layoutSignal(node: LayoutNode, parent: LayoutNode | undefined): string | null {
+export function layoutSignal(
+  node: LayoutNode,
+  parent: LayoutNode | undefined,
+  doc?: LayoutDocument,
+): string | null {
   if (node.tag === 'body' || node.tag === 'html' || node.tag === 'label') return null;
   if (isNativeControl(node)) return 'native control';
   if ('contenteditable' in node.attrs && node.attrs.contenteditable !== 'false') return 'contenteditable';
   const tabindex = Number(node.attrs.tabindex);
   if ('tabindex' in node.attrs && Number.isFinite(tabindex) && tabindex >= 0) return 'tabindex';
   if (node.clickable) return 'click listener';
+
   if (node.styles.cursor === 'pointer') {
     const parentIsContainer =
       !parent ||
@@ -349,6 +354,36 @@ export function layoutSignal(node: LayoutNode, parent: LayoutNode | undefined): 
   ) {
     return 'draggable';
   }
+  if (
+    'data-rbd-droppable-id' in node.attrs ||
+    'data-rfd-droppable-id' in node.attrs ||
+    node.attrs.droppable === 'true' ||
+    node.attrs['aria-dropeffect'] ||
+    /(droppable|dropzone|drop-zone|drop-target|drop_target|drop-box|drop_box|drop-area|ui-droppable)/i.test(cls) ||
+    /^(droppable|dropzone|drop-zone|drop-target|drop_target|drop-box|drop_box|droparea|drop_area)$/i.test(
+      node.attrs.id ?? '',
+    )
+  ) {
+    return 'droppable';
+  }
+  if (
+    /(tooltip|has-tooltip|hover-me|hoverme|hover-target|tooltip-trigger|tooltip-container)/i.test(cls) ||
+    'data-tooltip' in node.attrs ||
+    'data-bs-toggle' in node.attrs ||
+    node.attrs['data-toggle'] === 'tooltip' ||
+    (node.attrs.title && node.attrs.title.length > 0 && node.tag !== 'img' && node.tag !== 'iframe')
+  ) {
+    return 'tooltip';
+  }
+  if (doc) {
+    const textContent = doc.text(node.index, 30).trim().toLowerCase();
+    if (/^drop\s*(here|zone|target|box|area|files?)$/i.test(textContent)) {
+      return 'droppable';
+    }
+    if (/^hover\s*(on\s*me|me|here|over\s*me)$/i.test(textContent)) {
+      return 'tooltip';
+    }
+  }
   return null;
 }
 
@@ -356,6 +391,8 @@ export function layoutSignal(node: LayoutNode, parent: LayoutNode | undefined): 
 export function layoutRole(node: LayoutNode, signal: string): string {
   if (signal === 'code editor') return 'textbox';
   if (signal === 'draggable') return 'draggable';
+  if (signal === 'droppable') return 'droppable';
+  if (signal === 'tooltip') return 'tooltip';
   if (signal === 'scrollable') return 'scrollable';
   if (node.tag === 'input')
     return node.attrs.type === 'checkbox' ? 'checkbox' : node.attrs.type === 'radio' ? 'radio' : 'textbox';

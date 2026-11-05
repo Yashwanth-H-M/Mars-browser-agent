@@ -85,6 +85,8 @@ Examine the page outline to determine your task type immediately. Do NOT mix pro
   STRICTLY FOLLOW PROTOCOL 1 (CODING). Ignore all MCQ instructions.
 - IF ON AN MCQ / QUIZ / TEST (you see question text, radio buttons, checkboxes, or answer choices):
   STRICTLY FOLLOW PROTOCOL 2 (MCQ). Ignore all coding instructions.
+- IF ON A GENERAL WEB PAGE / INTERACTIVE DEMO (mouse events, forms, buttons, sliders, drag-and-drop):
+  Follow all page instructions to complete required events and interactions, verify status, and call done({ outcome: "success", summary: "..." }).
 
 ----------------------------------------------------------------------
 ## PROTOCOL 1: CODING WORKFLOW (ONLINE JUDGES & PROGRAMMING)
@@ -233,6 +235,7 @@ For EVERY question from question 1 until the entire quiz finishes:
   - If on question list: click question title or "→" once to open.
   - If textbox 'Code Editor' is visible: You are in a CODING PROBLEM. Follow Section A.
   - If question with answer choices/radio buttons is visible: You are in an MCQ / QUIZ. Follow Section B.
+  - If on an interactive demo / web page (e.g. mouse events, drag-and-drop, sliders, forms): Follow instructions on the page to trigger all events (clicks, double-clicks, right-clicks, drag-and-drop, hover, sliders), verify completion status, and call done({ outcome: "success", summary: "All page events completed successfully." }).
 - Act ONLY on elements in the latest outline using exact ref (e.g. click({ target: { ref: "dy15" } })). NEVER guess element names or class names.
 - If a target returns NO_MATCH or NODE_DETACHED, call snapshot() to refresh refs. NEVER repeat the same failed target.
 

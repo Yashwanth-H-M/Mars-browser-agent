@@ -83,6 +83,8 @@ async function resolveSemantic(
         'option',
         'clickable',
         'draggable',
+        'droppable',
+        'tooltip',
         'menuitemradio',
         'menuitemcheckbox',
         'link',
@@ -96,6 +98,8 @@ async function resolveSemantic(
     if (name !== undefined) {
       const cleanNodeName = (n.name ?? '').trim().toLowerCase();
       const targetQuery = name.trim().toLowerCase();
+      if (!cleanNodeName) return; // An element with no name cannot match a named query!
+
       const isControl = isControlOrInput(nRole) || isControlOrInput(nRawRole);
       if (cleanNodeName === targetQuery) {
         matches.push(n);
@@ -128,7 +132,8 @@ async function resolveSemantic(
       }
       if (
         queryNoEllipsis.length >= 6 &&
-        (cleanNodeName.includes(queryNoEllipsis) || targetQuery.includes(nodeNoEllipsis))
+        (cleanNodeName.includes(queryNoEllipsis) ||
+          (nodeNoEllipsis.length >= 4 && targetQuery.includes(nodeNoEllipsis)))
       ) {
         matches.push(n);
         return;
@@ -187,6 +192,8 @@ async function resolveSemantic(
         'option',
         'clickable',
         'draggable',
+        'droppable',
+        'tooltip',
         'menuitemradio',
         'menuitemcheckbox',
         'link',
@@ -203,7 +210,7 @@ async function resolveSemantic(
       return asShown(ctx, observation, exact[0].ref!);
     }
     const exactRadios = exact.filter(m =>
-      ['radio', 'checkbox', 'clickable', 'draggable', 'option'].includes(m.role.toLowerCase()),
+      ['radio', 'checkbox', 'clickable', 'draggable', 'droppable', 'tooltip', 'option'].includes(m.role.toLowerCase()),
     );
     if (exactRadios.length === 1) {
       return asShown(ctx, observation, exactRadios[0].ref!);

@@ -32,6 +32,8 @@ export const INTERACTIVE_ROLES = new Set([
   'tab',
   'treeitem',
   'draggable',
+  'droppable',
+  'tooltip',
   'Iframe',
   'DisclosureTriangle',
 ]);

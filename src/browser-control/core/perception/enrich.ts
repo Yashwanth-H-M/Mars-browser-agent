@@ -284,7 +284,7 @@ export function enrichFrame(
     }
     if (!isRendered(node)) continue;
     const parent = doc.byIndex[node.parent];
-    const signal = layoutSignal(node, parent);
+    const signal = layoutSignal(node, parent, doc);
     if (!signal) continue;
     if (insideActionable(node) && !isNativeControl(node) && !existing?.name && !isEditor) continue;
 
@@ -309,7 +309,9 @@ export function enrichFrame(
       isRadioOrCheck ||
       signal === 'option' ||
       signal === 'draggable' ||
-      /(option|choice|answer|radio|item|quiz-option|select-item|drag|draggable|sortable|reorder)/i.test(
+      signal === 'droppable' ||
+      signal === 'tooltip' ||
+      /(option|choice|answer|radio|item|quiz-option|select-item|drag|draggable|droppable|drop-zone|sortable|reorder|tooltip|hover)/i.test(
         (node.attrs.class ?? '') + ' ' + (node.attrs.id ?? ''),
       );
     if (isContainerTag && !hasAriaInteractive && !node.scrollable && !isEditor && !isOptionOrItem) {

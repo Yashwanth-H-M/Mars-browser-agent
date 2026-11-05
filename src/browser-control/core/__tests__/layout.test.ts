@@ -122,4 +122,38 @@ describe('tier 2: layout snapshot', () => {
     expect(layoutSignal(optionNode, parentNode)).toBe('pointer cursor');
     expect(layoutRole(optionNode, 'option')).toBe('radio');
   });
+
+  it('detects droppable zones and tooltip hover targets', () => {
+    const dropNode: LayoutNode = {
+      index: 2,
+      backendNodeId: 102,
+      parent: 0,
+      tag: 'div',
+      attrs: { id: 'droppable', class: 'ui-widget-header ui-droppable' },
+      bounds: [100, 200, 200, 200],
+      client: [100, 200, 200, 200],
+      styles: { cursor: 'default' },
+      clickable: false,
+      scrollable: false,
+      checked: false,
+    };
+    expect(layoutSignal(dropNode, undefined)).toBe('droppable');
+    expect(layoutRole(dropNode, 'droppable')).toBe('droppable');
+
+    const tooltipNode: LayoutNode = {
+      index: 3,
+      backendNodeId: 103,
+      parent: 0,
+      tag: 'div',
+      attrs: { class: 'tooltip', title: 'Hover tooltip' },
+      bounds: [100, 200, 100, 40],
+      client: [100, 200, 100, 40],
+      styles: { cursor: 'default' },
+      clickable: false,
+      scrollable: false,
+      checked: false,
+    };
+    expect(layoutSignal(tooltipNode, undefined)).toBe('tooltip');
+    expect(layoutRole(tooltipNode, 'tooltip')).toBe('tooltip');
+  });
 });

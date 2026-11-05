@@ -308,6 +308,13 @@ export async function dispatchHover(ctx: ToolContext, point: Point): Promise<Poi
       label: 'Hover',
     });
   }
+  // Move to a nearby point first, then to the target point to ensure mouseenter/mouseover events fire reliably
+  await cdp.send(undefined, 'Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: Math.max(0, point.x - 5),
+    y: Math.max(0, point.y - 5),
+  });
+  await new Promise(r => setTimeout(r, 20));
   await cdp.send(undefined, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
   return { dispatched: true };
 }
