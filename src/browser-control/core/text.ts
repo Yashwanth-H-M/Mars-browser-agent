@@ -100,13 +100,25 @@ export function untrusted(
   return [what, begin, safe, end].join('\n');
 }
 
+function safeSlice(str: string, end: number): string {
+  if (end <= 0) return '';
+  if (end >= str.length) return typeof str.toWellFormed === 'function' ? str.toWellFormed() : str;
+  let to = end;
+  const code = str.charCodeAt(to - 1);
+  if (code >= 0xd800 && code <= 0xdbff) {
+    to--;
+  }
+  const sliced = str.slice(0, to);
+  return typeof sliced.toWellFormed === 'function' ? sliced.toWellFormed() : sliced;
+}
+
 /**
  * Cuts a result to `max` characters without ever losing a boundary's end marker: a cut inside a boundary keeps
  * the end marker, and the hint follows it as the tool's own line. A cut inside an opening marker's line drops the
  * whole boundary from there.
  */
 export function cutText(text: string, max: number, hint: string): string {
-  if (text.length <= max) return text;
+  if (text.length <= max) return typeof text.toWellFormed === 'function' ? text.toWellFormed() : text;
   const begin = /<<<page-content ([0-9a-f]+)[^\n]*>>>/g;
   let match: RegExpExecArray | null;
   while ((match = begin.exec(text))) {
@@ -119,14 +131,14 @@ export function cutText(text: string, max: number, hint: string): string {
     if (max < headerEnd) {
       // The cut falls in the opening marker: drop the boundary and the line before it that announces it.
       const announce = text.lastIndexOf('\n', start - 2);
-      return `${text.slice(0, Math.max(0, announce))}\n${hint}`;
+      return `${safeSlice(text, Math.max(0, announce))}\n${hint}`;
     }
     if (max < stop) {
-      const body = text.slice(0, max);
+      const body = safeSlice(text, max);
       return `${body}${body.endsWith('\n') ? '' : '\n'}${endMarker}\n${hint}`;
     }
   }
-  return `${text.slice(0, max)}\n${hint}`;
+  return `${safeSlice(text, max)}\n${hint}`;
 }
 
 export function errorLine(error: ProtocolError): string {

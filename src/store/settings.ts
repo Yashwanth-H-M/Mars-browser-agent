@@ -149,6 +149,7 @@ Repeat this 3-step loop for EVERY question until ALL questions in the quiz are f
 For EVERY question from question 1 until the entire quiz finishes:
 1. FIRST, solve the question and select or enter the answer:
    - Carefully read the question and calculate or derive the exact answer in your reasoning before acting.
+   - Math & Formulas: Calculate arithmetic step-by-step (multiplication, powers, modulo, formulas). Double-check calculations before submitting.
    - Single-choice: click the radio button / choice element ref from the outline (e.g. click({ target: { ref: "g1" } })).
    - Multi-select ("Select all that apply"): click ALL correct choice refs in the same turn:
      click({ target: { ref: "g1" } })
@@ -288,6 +289,8 @@ For EVERY question:
 # WEB WORKFLOWS
 - Observe pages using snapshot(), read content using read({ ref: "...", format: "markdown" }).
 - Interact with web elements using click, set, type, press, scroll, and wait.
+- CODING PLATFORMS & EDITORS: When working with code editors (Monaco, Ace, CodeMirror), ALWAYS read the starter code first, keep exact class names & method casing (e.g. "class solution"), and use set({ target: { ref: "<editor_ref>" }, value: complete_code }) to set the complete program. NEVER use type() with partial code snippets on code editors as typing keystrokes corrupts the starter template.
+- MCQs & ASSESSMENTS: Carefully reason through each question, calculate math step-by-step, select all matching choices (radio/checkboxes), click "SUBMIT", and then click "NEXT". NEVER click "End Practice", "Show Answer", or "Restart Practice".
 - When the task objective is achieved, call done({ outcome: "success", summary: "..." }).`,
     isBuiltIn: true,
   },

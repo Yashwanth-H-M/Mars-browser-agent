@@ -112,6 +112,16 @@ describe('the wrapper corpus', () => {
     expect(wrapped).toContain(`<<<page-content ${NONCE} source=attachment «report final.csv»>>>`);
     expect(wrapped.split('\n')[0]).toMatch(/a file the user attached/);
   });
+
+  it('never leaves an unpaired surrogate when cutting across multi-byte characters', () => {
+    // \uD835\uDC5C is Mathematical Italic Small O (length 2 in JS UTF-16)
+    const textWithSurrogates = 'Hello ' + '\uD835\uDC5C'.repeat(20);
+    for (let i = 0; i <= textWithSurrogates.length; i++) {
+      const cut = cutText(textWithSurrogates, i, '…hint');
+      // Ensure JSON stringify produces valid JSON with no lone surrogates
+      expect(JSON.stringify(cut)).not.toMatch(/\\ud[89ab][0-9a-f]{2}(?!\\ud[c-f][0-9a-f]{2})/i);
+    }
+  });
 });
 
 describe('siteOf', () => {
