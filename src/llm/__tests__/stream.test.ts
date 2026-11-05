@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { APICallError } from 'ai';
 import { ScriptedModel } from '../scripted';
-import { backoffMs, DEFAULT_RETRY, extractToolCallsFromText, streamTurn } from '../stream';
+import { backoffMs, DEFAULT_RETRY, extractToolCallsFromText, sanitizeWellFormed, streamTurn } from '../stream';
 
 const tools = {
   click: { description: 'Click', parameters: { type: 'object', properties: { ref: { type: 'string' } } } },
@@ -242,5 +242,27 @@ describe('the limit per local server', () => {
     expect(res11).toHaveLength(1);
     expect(res11[0].toolName).toBe('navigate');
     expect(res11[0].input).toEqual({ url: 'https://www.youtube.com' });
+  });
+});
+
+describe('sanitizeWellFormed', () => {
+  it('cleans lone surrogates to valid UTF-16 replacement characters', () => {
+    const loneSurrogate = 'prefix \uD835 suffix';
+    const cleaned = sanitizeWellFormed(loneSurrogate);
+    expect(cleaned).toBe('prefix \uFFFD suffix');
+    expect(JSON.stringify(cleaned)).not.toContain('\\ud835');
+
+    // Deep object & array sanitization
+    const nested = {
+      role: 'user',
+      content: [{ type: 'text', text: 'math: \uD835' }],
+    };
+    const cleanedNested = sanitizeWellFormed(nested);
+    expect(cleanedNested.content[0].text).toBe('math: \uFFFD');
+  });
+
+  it('preserves paired surrogates unchanged', () => {
+    const paired = 'Mathematical italic: \uD835\uDC5C\uD835\uDC5E\uD835\uDC52';
+    expect(sanitizeWellFormed(paired)).toBe(paired);
   });
 });

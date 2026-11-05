@@ -432,7 +432,15 @@ export function probeMain(): void {
     let out = '';
     for (let n = walker.nextNode(); n && out.length <= max * 2; n = walker.nextNode()) out += ` ${n.nodeValue ?? ''}`;
     out = out.replace(/\s+/g, ' ').trim();
-    return out.length > max ? `${out.slice(0, max - 1)}…` : out;
+    if (out.length > max) {
+      let to = max - 1;
+      if (to > 0 && to < out.length) {
+        const code = out.charCodeAt(to - 1);
+        if (code >= 0xd800 && code <= 0xdbff) to--;
+      }
+      out = `${out.slice(0, to)}…`;
+    }
+    return typeof out.toWellFormed === 'function' ? out.toWellFormed() : out;
   };
 
   /** A control that holds a value: a text-like input, a textarea or a select (a button's value is its caption). */

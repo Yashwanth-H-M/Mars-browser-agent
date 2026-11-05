@@ -52,7 +52,15 @@ export function quote(text: string | undefined | null, max = 200, options: Defus
     .replace(/[«»]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
-  if (t.length > max) t = `${t.slice(0, max - 1)}…`;
+  if (t.length > max) {
+    let to = max - 1;
+    if (to > 0 && to < t.length) {
+      const code = t.charCodeAt(to - 1);
+      if (code >= 0xd800 && code <= 0xdbff) to--;
+    }
+    t = `${t.slice(0, to)}…`;
+  }
+  t = typeof t.toWellFormed === 'function' ? t.toWellFormed() : t;
   return `«${t}»`;
 }
 

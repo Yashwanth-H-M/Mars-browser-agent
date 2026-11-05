@@ -473,6 +473,31 @@ export async function streamTurn(request: TurnRequest): Promise<TurnResult> {
   }
 }
 
+export function toWellFormedString(val: string): string {
+  if (typeof val !== 'string') return val;
+  return typeof val.toWellFormed === 'function' ? val.toWellFormed() : val;
+}
+
+export function sanitizeWellFormed<T>(val: T): T {
+  if (typeof val === 'string') {
+    return toWellFormedString(val) as T;
+  }
+  if (Array.isArray(val)) {
+    return val.map(sanitizeWellFormed) as T;
+  }
+  if (val && typeof val === 'object') {
+    if (val instanceof Uint8Array || (typeof Blob !== 'undefined' && val instanceof Blob)) {
+      return val;
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val)) {
+      out[k] = sanitizeWellFormed(v);
+    }
+    return out as T;
+  }
+  return val;
+}
+
 async function streamTurnNow(request: TurnRequest): Promise<TurnResult> {
   const policy = request.retry ?? DEFAULT_RETRY;
   const sleep = request.sleep ?? sleepFor;
@@ -496,10 +521,12 @@ async function streamTurnNow(request: TurnRequest): Promise<TurnResult> {
     let usage: TokenUsage | null = null;
     let failure: unknown;
     try {
+      const sanitizedSystem = request.system ? toWellFormedString(request.system) : undefined;
+      const sanitizedMessages = sanitizeWellFormed(messages);
       const result = streamText({
         model: request.chat.model,
-        system: request.system,
-        messages,
+        system: sanitizedSystem,
+        messages: sanitizedMessages,
         tools,
         toolChoice: tools ? (request.toolChoice ?? 'auto') : undefined,
         maxOutputTokens: request.maxOutputTokens ?? request.chat.spec.maxOutputTokens,

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { RefRegistry } from '../refs';
 import type { Capture } from '../perception/capture';
 import { buildObservation } from '../perception/observe';
+import { isForfeitAction, quote, safeTruncate } from '../perception/outline';
 import { looksLikeCardNumber } from '../perception/masking';
 
 const load = (page: string): Capture =>
@@ -191,5 +192,51 @@ describe('card number detection', () => {
     expect(looksLikeCardNumber('4111 1111 1111 1111')).toBe(true);
     expect(looksLikeCardNumber('4111 1111 1111 1112')).toBe(false);
     expect(looksLikeCardNumber('2026-10-04')).toBe(false);
+  });
+});
+
+describe('safeTruncate and quote with Unicode surrogate pairs', () => {
+  it('does not split surrogate pairs when truncated', () => {
+    // Mathematical italic letters like '𝑜' (\uD835\uDC5C)
+    const base = 'A'.repeat(158);
+    const mathChar = '\uD835\uDC5C'; // 2 UTF-16 code units
+    const str = base + mathChar + 'Extra'; // length: 158 + 2 + 5 = 165
+    const truncated = safeTruncate(str, 160);
+    // Should NOT end with lone surrogate \uD835
+    expect(truncated.endsWith('\uD835…')).toBe(false);
+    expect(truncated.endsWith('…')).toBe(true);
+    // JSON.stringify must parse without surrogate errors
+    const json = JSON.stringify(truncated);
+    expect(json).not.toContain('\\ud835"');
+    // Ensure all characters in result are well-formed (no lone surrogates)
+    for (let i = 0; i < truncated.length; i++) {
+      const code = truncated.charCodeAt(i);
+      if (code >= 0xd800 && code <= 0xdbff) {
+        const next = truncated.charCodeAt(i + 1);
+        expect(next >= 0xdc00 && next <= 0xdfff).toBe(true);
+      }
+    }
+  });
+
+  it('quotes safely without lone surrogate characters', () => {
+    const longMath = 'Density peaks near ' + '\uD835\uDC5C\uD835\uDC5E\uD835\uDC52'.repeat(50);
+    const quoted = quote(longMath, 160);
+    expect(quoted.startsWith('"')).toBe(true);
+    expect(quoted.endsWith('"')).toBe(true);
+    // Must be valid JSON
+    expect(() => JSON.parse(quoted)).not.toThrow();
+  });
+});
+
+describe('isForfeitAction safety guards', () => {
+  it('blocks show answer and view answer from receiving refs', () => {
+    expect(isForfeitAction('SHOW ANSWER')).toBe(true);
+    expect(isForfeitAction('Show Answer')).toBe(true);
+    expect(isForfeitAction('show answer')).toBe(true);
+    expect(isForfeitAction('view answer')).toBe(true);
+    expect(isForfeitAction('END PRACTICE')).toBe(true);
+    expect(isForfeitAction('RESTART PRACTICE')).toBe(true);
+    expect(isForfeitAction('NEXT')).toBe(false);
+    expect(isForfeitAction('SUBMIT')).toBe(false);
   });
 });

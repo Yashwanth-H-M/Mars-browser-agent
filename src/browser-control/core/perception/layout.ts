@@ -104,7 +104,16 @@ export interface LayoutDocument {
  * below builds node by node as the probe does.
  */
 export function digestText(raw: string, max = 80): string {
-  return raw.replace(/\s+/g, ' ').trim().slice(0, max);
+  let s = raw.replace(/\s+/g, ' ').trim();
+  if (s.length > max) {
+    let to = max;
+    if (to > 0 && to < s.length) {
+      const code = s.charCodeAt(to - 1);
+      if (code >= 0xd800 && code <= 0xdbff) to--;
+    }
+    s = s.slice(0, to);
+  }
+  return typeof s.toWellFormed === 'function' ? s.toWellFormed() : s;
 }
 
 /**
@@ -329,12 +338,24 @@ export function layoutSignal(node: LayoutNode, parent: LayoutNode | undefined): 
   ) {
     return 'option';
   }
+  if (
+    node.attrs.draggable === 'true' ||
+    'data-rbd-draggable-id' in node.attrs ||
+    'data-rfd-draggable-id' in node.attrs ||
+    'data-rbd-drag-handle-draggable-id' in node.attrs ||
+    node.attrs['aria-roledescription'] === 'draggable' ||
+    /(grab|grabbing|move)/.test(node.styles.cursor ?? '') ||
+    /(styledComponents__Drag|draggable|drag-item|sortable|reorder)/i.test(cls)
+  ) {
+    return 'draggable';
+  }
   return null;
 }
 
 /** The role shown for a layout-only node: from its tag, or what it does. */
 export function layoutRole(node: LayoutNode, signal: string): string {
   if (signal === 'code editor') return 'textbox';
+  if (signal === 'draggable') return 'draggable';
   if (signal === 'scrollable') return 'scrollable';
   if (node.tag === 'input')
     return node.attrs.type === 'checkbox' ? 'checkbox' : node.attrs.type === 'radio' ? 'radio' : 'textbox';

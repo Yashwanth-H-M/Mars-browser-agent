@@ -31,6 +31,7 @@ export const INTERACTIVE_ROLES = new Set([
   'switch',
   'tab',
   'treeitem',
+  'draggable',
   'Iframe',
   'DisclosureTriangle',
 ]);
@@ -211,11 +212,15 @@ export function isForfeitAction(name: string): boolean {
     norm === 'exit practice' ||
     norm === 'leave practice' ||
     norm === 'practice instructions' ||
+    norm === 'show answer' ||
+    norm === 'view answer' ||
     norm.includes('end practice') ||
     norm.includes('restart practice') ||
     norm.includes('quit practice') ||
     norm.includes('exit practice') ||
-    norm.includes('practice instructions')
+    norm.includes('practice instructions') ||
+    norm.includes('show answer') ||
+    norm.includes('view answer')
   );
 }
 
@@ -734,8 +739,21 @@ export function interactiveOnly(nodes: ONode[]): ONode[] {
 
 const MAX_TEXT = 160;
 
+export function safeTruncate(s: string, max: number): string {
+  if (s.length <= max) return typeof s.toWellFormed === 'function' ? s.toWellFormed() : s;
+  let to = max - 1;
+  if (to > 0 && to < s.length) {
+    const code = s.charCodeAt(to - 1);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      to--;
+    }
+  }
+  const sliced = `${s.slice(0, to)}…`;
+  return typeof sliced.toWellFormed === 'function' ? sliced.toWellFormed() : sliced;
+}
+
 export function quote(s: string, max = MAX_TEXT): string {
-  const t = s.length > max ? `${s.slice(0, max - 1)}…` : s;
+  const t = safeTruncate(s, max);
   return `"${t.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n')}"`;
 }
 

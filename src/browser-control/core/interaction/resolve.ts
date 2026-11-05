@@ -82,6 +82,7 @@ async function resolveSemantic(
         'button',
         'option',
         'clickable',
+        'draggable',
         'menuitemradio',
         'menuitemcheckbox',
         'link',
@@ -179,9 +180,17 @@ async function resolveSemantic(
       return asShown(ctx, observation, radios[0].ref!);
     }
     const interactive = candidateMatches.filter(m =>
-      ['radio', 'checkbox', 'button', 'option', 'clickable', 'menuitemradio', 'menuitemcheckbox', 'link'].includes(
-        m.role.toLowerCase(),
-      ),
+      [
+        'radio',
+        'checkbox',
+        'button',
+        'option',
+        'clickable',
+        'draggable',
+        'menuitemradio',
+        'menuitemcheckbox',
+        'link',
+      ].includes(m.role.toLowerCase()),
     );
     if (interactive.length === 1) {
       return asShown(ctx, observation, interactive[0].ref!);
@@ -193,7 +202,9 @@ async function resolveSemantic(
     if (exact.length === 1) {
       return asShown(ctx, observation, exact[0].ref!);
     }
-    const exactRadios = exact.filter(m => ['radio', 'checkbox', 'clickable', 'option'].includes(m.role.toLowerCase()));
+    const exactRadios = exact.filter(m =>
+      ['radio', 'checkbox', 'clickable', 'draggable', 'option'].includes(m.role.toLowerCase()),
+    );
     if (exactRadios.length === 1) {
       return asShown(ctx, observation, exactRadios[0].ref!);
     }

@@ -308,7 +308,8 @@ export function enrichFrame(
     const isOptionOrItem =
       isRadioOrCheck ||
       signal === 'option' ||
-      /(option|choice|answer|radio|item|quiz-option|select-item)/i.test(
+      signal === 'draggable' ||
+      /(option|choice|answer|radio|item|quiz-option|select-item|drag|draggable|sortable|reorder)/i.test(
         (node.attrs.class ?? '') + ' ' + (node.attrs.id ?? ''),
       );
     if (isContainerTag && !hasAriaInteractive && !node.scrollable && !isEditor && !isOptionOrItem) {

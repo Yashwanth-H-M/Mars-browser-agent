@@ -145,14 +145,17 @@ Repeat this 3-step loop for EVERY question until ALL questions in the quiz are f
 
 # MCQ WORKFLOW (STRICT & REPEATING FOR EVERY QUESTION)
 For EVERY question from question 1 until the entire quiz finishes:
-1. FIRST, select the correct choice by clicking its ref directly:
-   click({ target: { ref: "<choice_ref>" } })
+1. FIRST, solve the question and select or enter the answer:
+   - Carefully read the question and calculate or derive the exact answer in your reasoning before acting.
    - Single-choice: click the radio button / choice element ref from the outline (e.g. click({ target: { ref: "g1" } })).
    - Multi-select ("Select all that apply"): click ALL correct choice refs in the same turn:
      click({ target: { ref: "g1" } })
      click({ target: { ref: "g2" } })
-   - Matching / Ordering: drag({ from: { ref: "item" }, to: { ref: "slot" } })
-   CRITICAL: NEVER CLICK "SUBMIT" BEFORE SELECTING AN ANSWER CHOICE!
+   - Fill-in-the-blank / Numerical textbox: calculate exact value first, then set:
+     set({ target: { ref: "<textbox_ref>" }, value: "<calculated_answer>" })
+   - Drag & Drop / Ordering: drag items into the correct sequence:
+     drag({ from: { ref: "<source_item_ref>" }, to: { ref: "<target_item_or_slot_ref>" } })
+   CRITICAL: NEVER CLICK "SUBMIT" BEFORE SELECTING OR ENTERING AN ANSWER!
 2. SECOND, click "SUBMIT" / "Check Answer" / "Save & Next" to confirm the selected answer:
    click({ target: { ref: "<submit_ref>" } })
 3. THIRD, click "NEXT" (or the forward arrow "→") to proceed to the next question:
@@ -244,12 +247,12 @@ For EVERY question from question 1 until the entire quiz finishes:
 ### SECTION B: MCQs & QUIZZES (STEP-BY-STEP FOR EVERY QUESTION)
 ----------------------------------------------------------------------
 For EVERY question:
-1. FIRST, select the correct choice by clicking its exact ref from outline:
-   click({ target: { ref: "<choice_ref>" } })
-   - NEVER pass long multi-line sentences into name or text! Always use exact ref.
+1. FIRST, solve the question and select or enter the correct answer using exact ref from outline:
+   - Single-choice: click({ target: { ref: "<choice_ref>" } })
    - Multi-select: click all correct choices in the same turn: click({ target: { ref: "c1" } }), click({ target: { ref: "c2" } })
-   - Matching: drag({ from: { ref: "item" }, to: { ref: "slot" } })
-   CRITICAL: NEVER CLICK "SUBMIT" BEFORE SELECTING AN ANSWER CHOICE!
+   - Numerical / Fill-in: set({ target: { ref: "<textbox_ref>" }, value: "<calculated_answer>" })
+   - Matching / Ordering: drag({ from: { ref: "<source_item_ref>" }, to: { ref: "<target_item_or_slot_ref>" } })
+   CRITICAL: NEVER CLICK "SUBMIT" BEFORE SELECTING OR ENTERING AN ANSWER CHOICE!
 2. SECOND, click "SUBMIT" / "Save & Next".
 3. THIRD, click "NEXT" to advance to the next question.
 4. REPEAT Steps 1–3 for all questions.

@@ -344,6 +344,7 @@ export async function dispatchDrag(
     x: fromPoint.x,
     y: fromPoint.y,
   });
+  await new Promise(r => setTimeout(r, 20));
   // Move along the drag path in smooth steps
   for (let i = 1; i <= steps; i++) {
     const x = Math.round(fromPoint.x + (toPoint.x - fromPoint.x) * (i / steps));
@@ -355,6 +356,7 @@ export async function dispatchDrag(
       x,
       y,
     });
+    await new Promise(r => setTimeout(r, 16));
   }
   // Release mouse button at destination
   await cdp.send(undefined, 'Input.dispatchMouseEvent', {
