@@ -20,7 +20,9 @@ This file provides comprehensive guidance to AI coding assistants (e.g., Claude 
   - Proactive context elision and adaptive cloud turn pacing preventing TPM/RPM rate limit stalls.
   - Full inch-to-inch transparent audit logging with raw model reasoning, system prompts, DOM outlines, and tool receipts exported directly for Notepad.
   - Glowing border and independent visual multi-cursor overlay on active tabs (with toggle in Settings).
-  - Dynamic prompt dashboard with isolated multi-persona system prompts (Default Hybrid, Master MCQ Specialist, Master Coding Specialist).
+  - Dynamic prompt dashboard with isolated multi-persona system prompts (Master Supreme Specialist, Master MCQ Specialist, Master Coding Specialist, General Web).
+  - Robust UTF-16 surrogate boundary sanitization (`safeSlice`) preventing JSON parser 400 crashes on mathematical notation and emoji.
+  - First-class perception for droppable containers (drag-and-drop) and hover tooltip triggers with two-stage deterministic hover.
   - Forfeit action defenses preventing accidental test abandonment while allowing final test submission.
   - Voice input with live transcription (Gemini & OpenAI speech models).
   - Three UI languages (English, Simplified Chinese, Traditional Chinese).

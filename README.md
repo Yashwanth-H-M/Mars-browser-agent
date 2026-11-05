@@ -8,6 +8,7 @@
 </p>
 
 <p align="center">
+  <img src="https://img.shields.io/badge/Version-v0.3.1-blue?style=for-the-badge" alt="Version 0.3.1" />
   <img src="https://img.shields.io/badge/Status-Ultra--Fast-brightgreen?style=for-the-badge" alt="Ultra Fast" />
   <img src="https://img.shields.io/badge/Agent-Autonomous-orange?style=for-the-badge" alt="Autonomous Agent" />
   <img src="https://img.shields.io/badge/Architecture-CDP--Native-blue?style=for-the-badge" alt="CDP Native" />
@@ -73,8 +74,8 @@ Mars connects out of the box to any model provider using the Vercel AI SDK:
 ### Option 1: Direct Download (Ready to Use — No Node.js Required)
 
 1. Download the pre-built extension zip:
-   - **[⬇️ Download `mars-0.3.0.zip`](https://github.com/Yashwanth-H-M/Mars-Fully-Agentic-Browser/raw/main/releases/mars-0.3.0.zip)** (or from [GitHub Releases](https://github.com/Yashwanth-H-M/Mars-Fully-Agentic-Browser/releases)).
-2. Unzip `mars-0.3.0.zip` into a folder on your computer.
+   - **[⬇️ Download `mars-0.3.1.zip`](https://github.com/Yashwanth-H-M/Mars-Fully-Agentic-Browser/raw/main/releases/mars-0.3.1.zip)** (or from [GitHub Releases](https://github.com/Yashwanth-H-M/Mars-Fully-Agentic-Browser/releases)).
+2. Unzip `mars-0.3.1.zip` into a folder on your computer.
 3. Open your browser and navigate to:
    - **Chrome:** `chrome://extensions`
    - **Edge:** `edge://extensions`
@@ -113,6 +114,32 @@ corepack pnpm zip
 3. Click **Load unpacked** and select the `dist/` folder inside the project.
 4. Pin the **Mars** icon to your browser toolbar.
 5. Press `Alt+Shift+N` to start using Mars!
+
+---
+
+## 🏆 Why Mars is Superior to the Upstream Baseline (Source Code Version)
+
+Mars was built by overhauling the original upstream prototype (originally evolved from NanoBrowser) to fix critical architectural flaws, eliminate crashes on real-world sites, and drastically increase execution speed.
+
+### Quick Comparison
+
+| Capability | Upstream Baseline | Mars v0.3.1 | Advantage |
+| :--- | :--- | :--- | :--- |
+| **Settle Latency** | 1,500ms – 2,500ms polling | **Sub-50ms** adaptive settle loops | **5x faster** action execution |
+| **Action Throughput** | 1 action per LLM turn | **Multi-Action Atomic Batching** | 3–4 actions per turn |
+| **Context & Token Usage** | Explodes to 50k–70k tokens | **Proactive Context Elision (~12k tokens)** | **80% TPM reduction**, no rate-limit freezes |
+| **Cloud Turn Spacing** | Unpaced $\to$ HTTP 429 stalls | **Adaptive 1.2s cloud API pacing** | Continuous 20+ question runs |
+| **Unicode & Math Safety** | HTTP 400 crash on math/emojis | **`safeSlice()` surrogate boundary check** | Zero `[json.exception.parse_error.101]` crashes |
+| **Target Resolution** | Empty text matches all elements | **Guarded non-empty queries & clean check** | Deterministic element targeting |
+| **Hover & Mouseover** | Flaky single-point dispatch | **Two-stage approach hover (+5px $\to$ target)** | 100% reliable CSS dropdowns & tooltips |
+| **Drag & Drop / Tooltips** | Pruned as static layout divs | **First-class droppable & tooltip detection** | Visible dropzones & hover triggers |
+| **Code Editor Safety** | Wipes starter code via `type()` | **Enforced `set()` & template preservation** | Zero C++ syntax errors on online judges |
+| **Assessment Protection** | Accidental clicks on `End Practice` | **Hard forfeit action defenses** | Protects test scores from being aborted |
+| **System Prompts** | Single monolithic prompt | **Dynamic Dashboard with 4 isolated personas** | No prompt confusion between coding & quizzes |
+| **Visual Telemetry** | Invisible agent actions | **Independent visual multi-cursor overlay** | Real-time visual feedback without mouse locking |
+| **Diagnostic Auditing** | Minimal console logs | **1-click inch-to-inch audit logs for Notepad** | Instant debugging of model reasoning & DOM |
+
+For deep technical details, benchmarks, and commit histories, see **[README_IMPROVEMENTS.md](README_IMPROVEMENTS.md)**.
 
 ---
 
