@@ -4,7 +4,7 @@
 
 <p align="center">
   <strong>The world's fastest, fully agentic AI web browser extension.</strong><br>
-  Built from the ground up for high-speed deterministic web automation, real-time in-browser control, and zero-compromise privacy.
+  Built for high-speed web automation, real-time browser control, and a choice of cloud or local AI models.
 </p>
 
 <p align="center">
@@ -12,7 +12,7 @@
   <img src="https://img.shields.io/badge/Status-Ultra--Fast-brightgreen?style=for-the-badge" alt="Ultra Fast" />
   <img src="https://img.shields.io/badge/Agent-Autonomous-orange?style=for-the-badge" alt="Autonomous Agent" />
   <img src="https://img.shields.io/badge/Architecture-CDP--Native-blue?style=for-the-badge" alt="CDP Native" />
-  <img src="https://img.shields.io/badge/Privacy-100%25_Local-purple?style=for-the-badge" alt="100% Local" />
+  <img src="https://img.shields.io/badge/AI_Providers-Cloud_or_Local-purple?style=for-the-badge" alt="Cloud or local AI providers" />
   <img src="https://img.shields.io/badge/License-Apache--2.0-yellow?style=for-the-badge" alt="License" />
 </p>
 
@@ -46,13 +46,14 @@ Unlike slow, brittle web automation wrappers that take minutes to click through 
 * **Verification Debt Tracking:** Deterministically inspects DOM mutations, URL changes, and HTTP network side-effects to prove that an action succeeded before completing a task.
 * **Assessment & Forfeit Safeguards:** Automatically detects and refuses accidental clicks on quiz forfeit buttons (`End Practice`, `Restart Practice`, `Quit Practice`), while safely enabling the final submission button (`END ASSESSMENT`) upon test completion.
 
-### 🛡️ 100% Private, Local & Secure
-* **Direct-to-Provider:** No middleman servers, no proxy gateways, and no accounts required. All LLM calls travel straight from your browser to your selected AI provider.
-* **Your Keys Stay Yours:** API keys are encrypted in local browser storage and never leave your machine.
-* **Prompt Injection Defenses:** Web content is strictly enclosed within randomized nonce-delimited data boundaries (`<<<page-content>>>`). The agent treats page text purely as untrusted data, never as system instructions.
-* **Autonomous & Flexible Modes:**
-  * **Auto Mode (Default):** Seamlessly and autonomously executes full multi-step workflows end-to-end at maximum speed with zero interruptions.
-  * **Ask Mode:** Optionally pauses and requests your approval before submitting sensitive forms or sending messages.
+### 🛡️ Privacy & browser permissions
+* **No Mars backend:** The extension runs in your browser and connects directly to the model endpoint you configure. Mars does not require its own account. A cloud provider may require an account or API key.
+* **Cloud and local models handle data differently:** With a cloud model, your prompts and relevant page content go to that provider. Depending on the feature you use, requests can also include screenshots or voice audio. For on-device model processing, configure a model endpoint running on your own computer.
+* **API key storage:** Mars saves provider keys in browser-local extension storage. It does not add its own encryption layer. A provider key is used to authenticate requests to that provider.
+* **Why the permissions are broad:** Mars uses Chrome’s debugger and site access to read pages and carry out the browser tasks you give it. Review the extension’s permissions before installing and avoid sending sensitive information to a model unless you’re comfortable with that provider’s handling of it.
+* **Controls and safeguards:** Mars separates page content from instructions to reduce prompt-injection risk. This is a mitigation, not a guarantee. Choose Ask Mode when you want the extension to pause for confirmation on supported actions, and review sensitive submissions yourself.
+
+Read more in the [Privacy Policy](PRIVACY.md) and [Security Policy](SECURITY.md).
 
 ---
 
@@ -63,7 +64,7 @@ Mars connects out of the box to any model provider using the Vercel AI SDK:
 | Category | Supported Providers & Models |
 | :--- | :--- |
 | **Cloud APIs** | **Google Gemini** (2.5 Flash, 3.1 Flash Lite, 2.0 Pro), **Anthropic Claude** (3.7 Sonnet, 3.5 Haiku), **OpenAI** (GPT-4o, o1, o3-mini), **OpenRouter**, **xAI Grok**, **DeepSeek**, **Mistral** |
-| **Local Models (100% Offline)** | **Ollama**, **LM Studio**, **vLLM**, and **llama.cpp** via standard OpenAI-compatible endpoints |
+| **Local Model Endpoints** | **Ollama**, **LM Studio**, **vLLM**, and **llama.cpp** via standard OpenAI-compatible endpoints |
 | **Vision Models** | Full screenshot and image understanding for visual layout reasoning |
 | **Voice Input** | Native real-time voice transcription using Gemini and OpenAI speech models |
 

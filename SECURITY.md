@@ -1,13 +1,14 @@
 # Security Policy for Mars
 
-## Reporting Security Vulnerabilities
+## Report a vulnerability
 
-If you discover a security vulnerability in **Mars**, please report it responsibly.
+Please report vulnerabilities privately through GitHub’s security advisory form or contact the maintainer directly. Do not include API keys, passwords, or unredacted logs in a report.
 
-Please open a private security advisory on GitHub or contact the maintainer directly via email. All reports will be reviewed, validated, and resolved promptly.
+## Security boundaries
 
-### Security Principles in Mars
-1. **Isolated Nonce-Delimited Data Boundaries:** Page text is enclosed inside randomized nonce markers (`<<<page-content>>>`) to prevent prompt injection attacks from manipulating the agent into executing malicious instructions.
-2. **Deterministic Permission Safeguards:** High-impact consequential actions (payments, account access grants, deletions) require explicit user approval.
-3. **Encrypted Local Storage:** All credentials and API keys are stored in encrypted browser storage and never transmitted to third parties.
-4. **Ref Fail-Closed:** Action references are strictly document-scoped and fail closed if a page mutates or redirects.
+- **Page content:** Mars separates page content from agent instructions to reduce the risk of prompt injection. This does not guarantee that every unsafe instruction will be blocked.
+- **Browser access:** Mars requests Chrome debugger and broad site permissions for browser automation. Use it only where you’re comfortable granting that access. Use Ask Mode when you want confirmation on supported actions, and check sensitive submissions and changes yourself.
+- **Provider requests and credentials:** Model requests go directly to the provider or endpoint you configure. Prompts and relevant page content may leave your device with cloud models. Keys are saved in browser-local extension storage without a separate Mars encryption layer and are used to authenticate requests to the selected provider.
+- **Diagnostics:** Logs can contain prompts, page content, or action details. Redact sensitive information before sharing them.
+
+See the [Privacy Policy](PRIVACY.md) for details about what data can be sent to a configured model.
