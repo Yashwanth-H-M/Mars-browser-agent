@@ -1,6 +1,3 @@
-// Settings → Providers: the default model and its reasoning effort, then voice input, whose voice model comes from an
-// OpenAI or Gemini provider, then the list of providers with their keys, base URLs and models. Test models calls
-// src/llm from this page; settings are written through chrome.storage, with no worker command.
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactNode } from 'react';
 import { listModels } from '@src/llm';
@@ -8,6 +5,7 @@ import type { ConnectionResult, ModelList, ProviderKind } from '@src/llm';
 import type { ReasoningEffort } from '@src/llm/catalogue';
 import {
   capabilityOf,
+  keySlot,
   DEFAULT_SETTINGS,
   keysStorage,
   LOCAL_KINDS,
@@ -20,7 +18,9 @@ import { newId } from '@src/store/conversations';
 import { Button, Input, Notice, Select } from '@src/ui/components';
 import { SettingsCard } from './SettingsCard';
 import { VoiceCard } from './VoiceCard';
-import { listProblem, saveTest, testModel, wholeTestOnAdd } from './model-test';
+import { saveTest, testModel } from './model-test';
+import { useProviderRequest } from './useProviderRequest';
+import { validateRoute } from '@src/llm/destination';
 import { effortRow } from '@src/side-panel/ModelMenu';
 import { useStorage } from '@src/ui/hooks';
 import { CheckIcon, ChevronIcon, CloseIcon, EyeIcon, EyeOffIcon, PlusIcon, TrashIcon } from '@src/ui/icons';
@@ -97,7 +97,7 @@ export function ProvidersSection() {
 
   const choices = providers.flatMap(p =>
     p.models
-      .filter(m => !m.noToolCalling || p.kind === 'ollama' || p.kind === 'lmstudio')
+      .filter(m => !m.noToolCalling)
       .map(m => ({ value: `${p.id}\u0000${m.name}`, label: `${p.name} · ${m.name}` })),
   );
   const current = settings.defaultModel
@@ -110,6 +110,17 @@ export function ProvidersSection() {
   return (
     <section className="flex flex-col gap-6">
       <h2 className="sr-only">{t('settings.nav.providers')}</h2>
+      <SettingsCard className="flex flex-col gap-4">
+        <p className="session-note">{t('models.keysNote')}</p>
+        {providers.length ? (
+          <ul className="divide-y divide-nb-border border-y border-nb-border">
+            {providers.map(p => (
+              <ProviderItem key={keySlot(p)} provider={p} />
+            ))}
+          </ul>
+        ) : null}
+        <AddProvider onAdd={choice => void add(choice)} />
+      </SettingsCard>
       <SettingsCard
         title={t('models.defaultModel')}
         description={t('models.defaultModelHint')}
@@ -148,18 +159,10 @@ export function ProvidersSection() {
           </label>
         ) : null}
       </SettingsCard>
-      <VoiceCard />
-      <SettingsCard title={t('settings.nav.providers')} className="flex flex-col gap-4">
-        <Notice tone="ok">{t('models.keysNote')}</Notice>
-        {providers.length ? (
-          <ul className="divide-y divide-nb-border border-y border-nb-border">
-            {providers.map(p => (
-              <ProviderItem key={p.id} provider={p} />
-            ))}
-          </ul>
-        ) : null}
-        <AddProvider onAdd={choice => void add(choice)} />
-      </SettingsCard>
+      <details className="voice-details">
+        <summary>{t('voice.title')}</summary>
+        <VoiceCard />
+      </details>
     </section>
   );
 }
@@ -308,91 +311,78 @@ function ProviderItem({ provider }: { provider: ProviderConfig }) {
   const [newModel, setNewModel] = useState('');
   const [listed, setListed] = useState<ModelList>({ models: [], hidden: [] });
   const [showAll, setShowAll] = useState(false);
-  const [listing, setListing] = useState(false);
-  const [listError, setListError] = useState<{ message: string; originRefused: boolean } | null>(null);
-  // Counts the lists asked for, so only the latest one's answer is shown.
-  const listAsked = useRef(0);
-  const [testingModels, setTestingModels] = useState<ReadonlySet<string>>(new Set());
+  const { pending, run, problem: listError, cancel } = useProviderRequest(LOCAL_KINDS.has(provider.kind));
   const [results, setResults] = useState<Record<string, ConnectionResult>>({});
-  const queue = useRef<Promise<void>>(Promise.resolve());
-  const testing = testingModels.size > 0;
-  const key = keys[provider.id] ?? '';
+  const [checking, setChecking] = useState('');
+  const [endpoint, setEndpoint] = useState(provider.baseUrl ?? '');
+  const dirty = endpoint !== (provider.baseUrl ?? '');
+  const slot = keySlot(provider);
+  const key = keys[slot] ?? '';
   const name = provider.name.trim();
+  const listing = pending === 'list';
+  const testing = pending === 'test';
+  const ready =
+    !dirty && (!needsKey(provider) || !!key) && (provider.kind !== 'openai-compatible' || !!provider.baseUrl);
+  useEffect(() => {
+    cancel();
+    setResults({});
+    setListed({ models: [], hidden: [] });
+    setShowAll(false);
+    setNewModel('');
+  }, [key, slot, cancel]);
 
-  /** Lists the models with `apiKey`, the key just saved when called on saving it. */
-  const fetchModels = async (apiKey = key) => {
-    const asked = ++listAsked.current;
-    setListError(null);
-    setListing(true);
-    try {
-      const list = await listModels({ kind: provider.kind, apiKey, baseUrl: provider.baseUrl });
-      if (asked !== listAsked.current) return;
+  const checkIdentity = async (signal: AbortSignal, model?: string) => {
+    const [providers, secrets] = await Promise.all([providersStorage.get(), keysStorage.get()]);
+    signal.throwIfAborted();
+    const fresh = providers.find(p => keySlot(p) === slot);
+    if (!fresh || (secrets[slot] ?? '') !== key || (model && !fresh.models.some(m => m.name === model)))
+      throw new Error('Configuration changed');
+    return fresh;
+  };
+  const fetchModels = () =>
+    run('list', async signal => {
+      const fresh = await checkIdentity(signal);
+      const list = await listModels({ kind: fresh.kind, apiKey: key, baseUrl: fresh.baseUrl }, fetch, signal);
+      await checkIdentity(signal);
       setListed(list);
       setShowAll(!list.models.length);
-    } catch (error) {
-      if (asked !== listAsked.current) return;
-      setListed({ models: [], hidden: [] });
-      setListError(listProblem(error, local));
-    } finally {
-      if (asked === listAsked.current) setListing(false);
-    }
-  };
-
+    });
   const addModel = async (model: string) => {
     const trimmed = model.trim();
-    if (!trimmed || provider.models.some(m => m.name === trimmed)) return;
-    await updateProvider(provider.id, { models: [...provider.models, { name: trimmed }] });
-    setNewModel('');
-    runTests([trimmed], 'add');
-  };
-
-  /**
-   * Tests models one at a time: `whole` for Test models; `add` for a model added, a key saved or a base URL
-   * changed, which runs the whole test on a cloud endpoint and reads only the API on a local one. A kind that needs a
-   * key waits for it. A queued test reads the provider and its key when its turn comes, and is skipped if the address
-   * changed since it was queued, so a key never goes to an address it was not tested with.
-   */
-  const runTests = (names: string[], mode: 'whole' | 'add') => {
-    void providersStorage.get().then(list => {
-      const queuedAt = list.find(p => p.id === provider.id)?.baseUrl ?? '';
-      for (const modelName of names) enqueue(modelName, mode, queuedAt);
+    if (pending || !trimmed || provider.models.some(m => m.name === trimmed)) return;
+    await run('save', async signal => {
+      const fresh = await checkIdentity(signal);
+      await updateProvider(fresh.id, { models: [...fresh.models, { name: trimmed }] });
+      if (!signal.aborted) setNewModel('');
     });
   };
-
-  const enqueue = (modelName: string, mode: 'whole' | 'add', queuedAt: string) => {
-    setTestingModels(prev => new Set(prev).add(modelName));
-    queue.current = queue.current.then(async () => {
-      const fresh = (await providersStorage.get()).find(p => p.id === provider.id);
-      const usedKey = (await keysStorage.get())[provider.id] ?? '';
-      if (
-        fresh?.models.some(m => m.name === modelName) &&
-        (fresh.baseUrl ?? '') === queuedAt &&
-        !(needsKey(fresh) && !usedKey)
-      ) {
-        const test = await testModel(fresh, modelName, usedKey, mode === 'whole' || wholeTestOnAdd(fresh));
-        const r = test.result;
-        if (r) setResults(prev => ({ ...prev, [modelName]: r }));
-        await saveTest(fresh.id, fresh.baseUrl, modelName, test);
-      }
-      setTestingModels(prev => {
-        const next = new Set(prev);
-        next.delete(modelName);
-        return next;
-      });
+  const check = (model: string, advanced = false) => {
+    setChecking(model);
+    setResults(prev => Object.fromEntries(Object.entries(prev).filter(([n]) => n !== model)));
+    void run('test', async signal => {
+      const fresh = await checkIdentity(signal, model);
+      const test = await testModel(fresh, model, key, signal, advanced);
+      await checkIdentity(signal, model);
+      if (test.result.ok) await saveTest(fresh, model, test, signal);
+      signal.throwIfAborted();
+      setResults(prev => ({ ...prev, [model]: test.result }));
     });
   };
-
-  const testAll = () => {
-    setResults({});
-    runTests(
-      provider.models.map(m => m.name),
-      'whole',
-    );
-  };
-
-  // The base URL as it was when its field was entered, to test again on leaving it changed.
-  const urlAtFocus = useRef<string | null>(null);
-
+  const replaceKey = (value: string) =>
+    run('save', async signal => {
+      await checkIdentity(signal);
+      if (value) validateRoute(provider);
+      await keysStorage.set(({ [slot]: _old, ...rest }) => (value ? { ...rest, [slot]: value } : rest));
+    });
+  const changeEndpoint = () =>
+    run('save', async signal => {
+      const baseUrl = endpoint.trim();
+      validateRoute({ ...provider, baseUrl });
+      await checkIdentity(signal);
+      await keysStorage.set(({ [slot]: _old, ...rest }) => rest);
+      signal.throwIfAborted();
+      await providersStorage.set(list => list.map(p => (keySlot(p) === slot ? withBaseUrl(p, baseUrl) : p)));
+    });
   const keyLabel = needsKey(provider) ? t('models.apiKey') : t('models.apiKeyOptional');
   const problems = provider.models.flatMap(m => {
     const r = results[m.name];
@@ -400,24 +390,29 @@ function ProviderItem({ provider }: { provider: ProviderConfig }) {
   });
 
   return (
-    <li className="flex flex-col gap-3 py-6">
+    <li className="provider-record flex flex-col gap-3 py-6">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-medium">{name || info.label}</span>
+        <span className="provider-monogram" aria-hidden="true">
+          {info.label.charAt(0)}
+        </span>
+        <strong>{name || info.label}</strong>
         {name && name !== info.label && !PRESETS.some(p => p.label === name) ? (
           <span className="text-sm text-nb-muted">{info.label}</span>
         ) : null}
         <span className="flex-1" />
-        <Button onClick={testAll} disabled={testing || !provider.models.length}>
-          {testing ? t('models.testing') : t('models.test')}
-        </Button>
+        {pending && (
+          <span role="status">{testing ? t('models.testing') : listing ? t('models.listing') : 'Saving…'}</span>
+        )}
+        {pending && pending !== 'save' && <Button onClick={cancel}>{t('common.cancel')}</Button>}
         <button
           type="button"
           aria-label={t('models.removeProvider')}
           title={t('models.removeProvider')}
           className={ICON_BUTTON}
           onClick={() => {
+            cancel();
             void providersStorage.set(list => list.filter(p => p.id !== provider.id));
-            void keysStorage.set(({ [provider.id]: _removed, ...rest }) => rest);
+            void keysStorage.set(({ [keySlot(provider)]: _removed, ...rest }) => rest);
           }}>
           <TrashIcon size={16} />
         </button>
@@ -434,26 +429,17 @@ function ProviderItem({ provider }: { provider: ProviderConfig }) {
         {provider.kind !== 'ollama' && provider.kind !== 'lmstudio' ? (
           <Line label={keyLabel}>
             <KeyField
+              key={keySlot(provider)}
               label={keyLabel}
               saved={key}
-              onSave={value =>
-                void keysStorage
-                  .set(k => ({ ...k, [provider.id]: value }))
-                  .then(() => {
-                    // An OpenAI-compatible endpoint lists only once it has an address.
-                    if (provider.kind !== 'openai-compatible' || provider.baseUrl) void fetchModels(value);
-                    runTests(
-                      provider.models.map(m => m.name),
-                      'add',
-                    );
-                  })
-              }
+              disabled={dirty || pending === 'save' || (provider.kind === 'openai-compatible' && !provider.baseUrl)}
+              onSave={value => {
+                cancel();
+                return replaceKey(value);
+              }}
               onClear={() => {
-                // A list still running for the old key is dropped, and its refusal goes with it.
-                listAsked.current++;
-                setListing(false);
-                setListError(null);
-                void keysStorage.set(({ [provider.id]: _cleared, ...rest }) => rest);
+                cancel();
+                void replaceKey('');
               }}
             />
           </Line>
@@ -463,26 +449,43 @@ function ProviderItem({ provider }: { provider: ProviderConfig }) {
             <Input
               aria-label={t('models.baseUrl')}
               className="w-full sm:max-w-sm"
-              value={provider.baseUrl ?? ''}
+              value={endpoint}
+              disabled={pending === 'save'}
               placeholder={info.baseUrl || 'http://localhost:8000/v1'}
               onChange={e => {
-                const baseUrl = e.target.value;
-                void providersStorage.set(list => list.map(p => (p.id === provider.id ? withBaseUrl(p, baseUrl) : p)));
-              }}
-              onFocus={() => (urlAtFocus.current = provider.baseUrl ?? '')}
-              onBlur={() => {
-                if (urlAtFocus.current !== null && urlAtFocus.current !== (provider.baseUrl ?? '')) {
-                  runTests(
-                    provider.models.map(m => m.name),
-                    'add',
-                  );
-                }
-                urlAtFocus.current = null;
+                cancel();
+                setEndpoint(e.target.value);
+                setResults({});
+                setListed({ models: [], hidden: [] });
+                setNewModel('');
               }}
             />
+            {dirty && (
+              <div className="flex flex-wrap gap-2">
+                <Button disabled={!!pending || !endpoint.trim()} onClick={() => void changeEndpoint()}>
+                  Apply address
+                </Button>
+                <Button
+                  onClick={() => {
+                    cancel();
+                    setEndpoint(provider.baseUrl ?? '');
+                  }}>
+                  Undo
+                </Button>
+              </div>
+            )}
+            <p className="text-xs text-nb-muted">
+              Changing the address disconnects the key. Use only a server you trust.
+            </p>
           </Line>
         ) : null}
         <Line label={t('models.models')}>
+          {provider.models.length > 0 && (
+            <p className="text-xs text-nb-muted">
+              Test sends a tool request to this provider. Advanced also checks reasoning and vision when applicable. API
+              charges may apply.
+            </p>
+          )}
           {provider.models.length ? (
             <ul className="mb-2 flex flex-wrap gap-2" aria-label={t('models.models')}>
               {provider.models.map(m => (
@@ -490,9 +493,15 @@ function ProviderItem({ provider }: { provider: ProviderConfig }) {
                   key={m.name}
                   model={m}
                   result={results[m.name]}
-                  testing={testingModels.has(m.name)}
+                  testing={testing && checking === m.name}
+                  disabled={!!pending || !ready}
+                  onTest={() => check(m.name)}
+                  onAdvanced={() => check(m.name, true)}
                   onRemove={() =>
-                    void updateProvider(provider.id, { models: provider.models.filter(x => x.name !== m.name) })
+                    void run('save', async signal => {
+                      const fresh = await checkIdentity(signal, m.name);
+                      await updateProvider(fresh.id, { models: fresh.models.filter(x => x.name !== m.name) });
+                    })
                   }
                 />
               ))}
@@ -515,15 +524,13 @@ function ProviderItem({ provider }: { provider: ProviderConfig }) {
                 <option key={n} value={n} />
               ))}
             </datalist>
-            <Button onClick={() => void addModel(newModel)}>{t('common.add')}</Button>
-            <Button variant="ghost" onClick={() => void fetchModels()}>
+            <Button disabled={!!pending || dirty || !newModel.trim()} onClick={() => void addModel(newModel)}>
+              {t('common.add')}
+            </Button>
+            <Button disabled={!!pending || !ready} variant="ghost" onClick={() => void fetchModels()}>
               {t('models.fetchModels')}
             </Button>
-            {listing ? (
-              <span className="text-nb-muted">{t('models.listing')}</span>
-            ) : (
-              <ListedCount list={listed} showAll={showAll} onShowAll={() => setShowAll(true)} />
-            )}
+            {!listing && <ListedCount list={listed} showAll={showAll} onShowAll={() => setShowAll(true)} />}
           </div>
           {/* A name typed or picked is not kept until Add is pressed, which a user may not know. */}
           {newModel.trim() && !provider.models.some(m => m.name === newModel.trim()) ? (
@@ -617,80 +624,65 @@ function DraftField({
   );
 }
 
-/**
- * The API key. Before it is saved it is a draft, hidden as it is typed, which the eye shows in plain text so it can be
- * checked; the check (or Enter) saves it and the cross (or Escape) drops it. Once saved it is not shown and cannot be
- * edited, only cleared with the red cross after the field, which shows on hover or keyboard focus, as a model chip's
- * does; a new key is typed in its place.
- */
+/** Replace and clear never reveal an existing key. Retain unsaved input on storage failure. */
 function KeyField({
   label,
   saved,
   onSave,
   onClear,
+  disabled,
 }: {
   label: string;
   saved: string;
-  onSave: (value: string) => void;
+  disabled: boolean;
+  onSave: (value: string) => Promise<boolean>;
   onClear: () => void;
 }) {
   const [draft, setDraft] = useState('');
-  if (saved) {
+  const [editing, setEditing] = useState(false);
+  const reset = () => {
+    setDraft('');
+    setEditing(false);
+  };
+  useEffect(() => {
+    setEditing(false);
+    setDraft('');
+  }, [saved]);
+  const save = async () => {
+    if (draft.trim() && !disabled && (await onSave(draft.trim()))) reset();
+  };
+  if (saved && !editing)
     return (
-      <div className="group flex items-center gap-1">
-        <Input aria-label={label} className="w-full text-nb-muted sm:max-w-sm" readOnly value={'•'.repeat(16)} />
-        <button
-          type="button"
-          aria-label={t('models.clearKey')}
-          title={t('models.clearKey')}
-          className="rounded-md p-1.5 text-red-600 opacity-0 hover:bg-red-50 focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-nb-accent group-hover:opacity-100 dark:text-red-400 dark:hover:bg-red-950"
-          onClick={onClear}>
-          <CloseIcon size={16} />
-        </button>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-nb-muted">Saved for this session</span>
+        <Button disabled={disabled} onClick={() => setEditing(true)}>
+          Replace
+        </Button>
+        <Button disabled={disabled} aria-label={t('models.clearKey')} onClick={onClear}>
+          Clear
+        </Button>
       </div>
     );
-  }
-  const typed = draft.trim();
-  const save = () => {
-    if (!typed) return;
-    onSave(typed);
-    setDraft('');
-  };
   return (
-    <div className="flex items-center gap-1">
+    <div className="flex flex-wrap items-center gap-2">
       <KeyInput
         label={label}
-        className="w-full sm:max-w-sm"
         value={draft}
+        className="min-w-0 flex-1 basis-48"
         onChange={setDraft}
         onKeyDown={e => {
-          if (e.key === 'Enter') save();
-          else if (e.key === 'Escape' && draft) {
-            e.stopPropagation();
-            setDraft('');
-          }
+          if (e.key === 'Enter') void save();
+          if (e.key === 'Escape') reset();
         }}
       />
-      {typed ? (
-        <>
-          <button
-            type="button"
-            aria-label={t('models.saveKey')}
-            title={t('models.saveKey')}
-            className="rounded-md p-1.5 text-emerald-700 hover:bg-emerald-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-nb-accent dark:text-emerald-400 dark:hover:bg-emerald-950"
-            onClick={save}>
-            <CheckIcon size={16} />
-          </button>
-          <button
-            type="button"
-            aria-label={t('common.cancel')}
-            title={t('common.cancel')}
-            className={ICON_BUTTON}
-            onClick={() => setDraft('')}>
-            <CloseIcon size={16} />
-          </button>
-        </>
-      ) : null}
+      <Button disabled={disabled || !draft.trim()} onClick={() => void save()}>
+        {t('models.saveKey')}
+      </Button>
+      {(draft || editing) && (
+        <Button disabled={disabled} onClick={reset}>
+          {t('common.cancel')}
+        </Button>
+      )}
     </div>
   );
 }
@@ -740,12 +732,18 @@ function ModelChip({
   model,
   result,
   testing,
+  disabled,
+  onTest,
+  onAdvanced,
   onRemove,
 }: {
   model: ModelEntry;
   result?: ConnectionResult;
   /** A test of this model is running or waiting its turn. */
   testing: boolean;
+  disabled: boolean;
+  onTest: () => void;
+  onAdvanced: () => void;
   onRemove: () => void;
 }) {
   const passed = result?.ok && result.toolCalling;
@@ -757,9 +755,16 @@ function ModelChip({
             `${t('models.testOk', { ms: result.ms })}${result.tested?.reasons !== undefined ? ` · ${t(result.tested.reasons ? 'models.reasons' : 'models.noReasoning')}` : ''}`
           : undefined
       }
-      className={`group flex items-center gap-1.5 rounded-lg border py-1 pl-2.5 pr-1 ${model.noToolCalling ? 'border-red-300 dark:border-red-800' : 'border-nb-border'} bg-nb-surface`}>
+      className={`group flex max-w-full flex-wrap items-center gap-1.5 rounded-lg border py-1 pl-2.5 pr-1 ${model.noToolCalling ? 'border-red-300 dark:border-red-800' : 'border-nb-border'} bg-nb-surface`}>
       {passed ? <CheckIcon size={14} className="text-emerald-600 dark:text-emerald-400" /> : null}
-      <span className="font-mono">{model.name}</span>
+      <span className="break-all font-mono">{model.name}</span>
+      {passed && <span role="status">Verified</span>}
+      <Button disabled={disabled} aria-label={'Test ' + model.name} onClick={onTest}>
+        Test
+      </Button>
+      <Button disabled={disabled} aria-label={'Advanced test ' + model.name} onClick={onAdvanced}>
+        Advanced
+      </Button>
       {testing ? <span className="text-nb-muted">· {t('models.testing')}</span> : null}
       {!testing && model.noToolCalling ? (
         <span className="text-red-700 dark:text-red-300">· {t('models.noToolCalling')}</span>
@@ -769,6 +774,7 @@ function ModelChip({
         aria-label={t('models.removeModel', { name: model.name })}
         title={t('models.removeModel', { name: model.name })}
         className="rounded p-0.5 text-nb-muted opacity-0 hover:bg-nb-bg hover:text-nb-fg focus-visible:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-nb-accent group-hover:opacity-100"
+        disabled={testing}
         onClick={onRemove}>
         <CloseIcon size={14} />
       </button>

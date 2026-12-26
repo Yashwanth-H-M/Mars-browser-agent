@@ -37,9 +37,9 @@ export function debtLabel(tool: string, result: Result | undefined, tabId: numbe
 /** Whether a later result on the tab is evidence of its state after the action. */
 export function clearsDebt(tool: string, result: Result, item: DebtEntry): boolean {
   if (!result.ok || result.pageError) return false;
-  // If an action verified its postcondition, clear debt immediately
-  if (result.receipt?.postcondition?.status === 'met') return true;
   const page = result.page;
+  if (!page || page.tabId !== item.tabId || page.rev < item.rev) return false;
+  if (result.receipt?.postcondition?.status === 'met') return true;
   if (['snapshot', 'find', 'read', 'screenshot'].includes(tool)) {
     // A read of the same tab that succeeds takes a new capture after any dispatched action.
     return (page?.tabId ?? item.tabId) === item.tabId;

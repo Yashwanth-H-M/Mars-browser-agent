@@ -1,3 +1,4 @@
+import { providerFetch } from './destination';
 // Test models and model lists for the Models page. Called from the options page directly: the page needs no
 // worker command.
 import { CHAT_COMPLETIONS_KINDS, createModel, DEFAULT_BASE_URLS, openAICompatibleBaseUrl } from './providers';
@@ -62,6 +63,8 @@ export async function testConnection(
   spec: ModelSpec,
   options: CreateModelOptions = {},
   ask: ProbeAsk = {},
+  signal?: AbortSignal,
+  basic = false,
 ): Promise<ConnectionResult> {
   const probe: TurnRequest = {
     // Room for a model that reasons by default to think before it calls the tool.
@@ -69,9 +72,15 @@ export async function testConnection(
     system: 'You are testing a tool connection. Call the tool report_status with status "ok". Do not write text.',
     messages: [{ role: 'user', content: 'Call report_status now.' }],
     tools: PROBE_TOOL,
+    signal,
+    fallback: false,
     retry: { attempts: 1, baseMs: 0, maxMs: 0 },
   };
   const result = await streamTurn(probe);
+  signal?.throwIfAborted();
+  if (result.finish === 'aborted' || result.finish === 'interrupted') {
+    return { ok: false, toolCalling: false, ms: result.durationMs, error: 'Test interrupted. Try again.' };
+  }
   if (result.error) {
     const local = spec.kind === 'ollama' || spec.kind === 'lmstudio' || spec.kind === 'openai-compatible';
     return {
@@ -82,19 +91,25 @@ export async function testConnection(
       ms: result.durationMs,
     };
   }
-  let toolCalling = result.toolCalls.some(c => c.toolName === 'report_status' && !c.invalid);
-  if (!toolCalling && (spec.kind === 'ollama' || spec.kind === 'lmstudio' || spec.kind === 'openai-compatible')) {
-    if (/report_status|["']?status["']?\s*[:=]\s*["']?ok["']?/i.test(result.text)) {
-      toolCalling = true;
-    }
-  }
+  const toolCalling =
+    result.finish === 'tool-calls' &&
+    result.toolCalls.length === 1 &&
+    result.toolCalls.every(
+      c => c.toolName === 'report_status' && !c.invalid && (c.input as { status?: string })?.status === 'ok',
+    );
   // A reply cut short before any tool call says nothing about tool calling: the model may have spent its output on
   // reasoning. Reported as a failed test, so nothing is stored and a model that worked keeps working.
   if (!toolCalling && result.finish === 'length') {
     return { ok: false, toolCalling: false, error: CUT_SHORT, ms: result.durationMs };
   }
+  if (basic) return { ok: true, toolCalling, ms: result.durationMs };
   const tested: Omit<LearntFacts, 'at'> = {};
-  const once = (request: Partial<TurnRequest>) => streamTurn({ ...probe, ...request, fallback: false });
+  const once = async (request: Partial<TurnRequest>) => {
+    signal?.throwIfAborted();
+    const response = await streamTurn({ ...probe, ...request });
+    signal?.throwIfAborted();
+    return response;
+  };
   const refused = (r: TurnResult) => !!r.error && refusesReasoning(r.error.status, r.error.message);
 
   // The effort probe: Low, then Medium, then High, to the first accepted. "Reasons: no" only when all are refused,
@@ -168,18 +183,21 @@ function hiddenEntry(name: string, m: ListEntry): boolean {
 export async function listModels(
   spec: Pick<ModelSpec, 'kind' | 'apiKey' | 'baseUrl'>,
   fetchFn: typeof fetch = fetch,
+  signal: AbortSignal = AbortSignal.timeout(15000),
 ): Promise<ModelList> {
   const get = async (url: string, headers: Record<string, string> = {}) => {
     let response: Response;
     try {
-      response = await fetchFn(url, { headers });
+      response = await providerFetch(spec, fetchFn)(url, { headers, signal });
     } catch (error) {
+      signal.throwIfAborted();
       throw Object.assign(new Error(`Could not reach ${new URL(url).host}`), { originRefused: isOriginRefused(error) });
     }
     if (!response.ok) {
       // The provider's own reason when its body has one (`{ error: { message } }`), else the status line.
       const body = (await response.json().catch(() => null)) as { error?: { message?: unknown } } | null;
-      const reason = typeof body?.error?.message === 'string' ? body.error.message : response.statusText;
+      const detail = typeof body?.error?.message === 'string' ? body.error.message : response.statusText;
+      const reason = spec.apiKey ? detail.replaceAll(spec.apiKey, '[redacted]') : detail;
       throw Object.assign(new Error(`${response.status} ${reason}`.trim()), {
         status: response.status,
         originRefused: response.status === 403,
@@ -255,11 +273,12 @@ export async function listModels(
 export async function detectContext(
   spec: Pick<ModelSpec, 'kind' | 'baseUrl' | 'modelName'>,
   fetchFn: typeof fetch = fetch,
+  signal: AbortSignal = AbortSignal.timeout(5000),
 ): Promise<number | undefined> {
   const root = (openAICompatibleBaseUrl(spec.kind, spec.baseUrl) ?? '').replace(/\/v1$/, '');
   const json = async (url: string, init?: RequestInit) => {
     try {
-      const response = await fetchFn(url, init);
+      const response = await providerFetch(spec, fetchFn)(url, { ...init, signal });
       return response.ok ? ((await response.json()) as Record<string, unknown>) : null;
     } catch {
       return null;

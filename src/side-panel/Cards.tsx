@@ -246,7 +246,7 @@ function ConfirmCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unkno
 }
 
 /** Saving a file needs these, and Open and Show in folder on the saved file need the second. */
-const SAVE_PERMISSIONS = ['downloads', 'downloads.open'] as const;
+const SAVE_PERMISSIONS = ['downloads'] as const;
 
 /**
  * The Save file card: the file the agent wants to save, in Ask mode, and in Auto mode until saving is allowed. When

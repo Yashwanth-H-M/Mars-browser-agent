@@ -69,7 +69,7 @@ describe('the wire', () => {
   it('Qwen 3.8 Max keeps the endpoint-specific None rule through SDK serialization', async () => {
     const { fetch, bodies } = recorder();
     for (const kind of ['openai-compatible', 'openrouter'] as const) {
-      const spec: ModelSpec = { kind, modelName: 'qwen3.8-max', baseUrl: 'http://x/v1', apiKey: 'k' };
+      const spec: ModelSpec = { kind, modelName: 'qwen3.8-max', baseUrl:kind==='openrouter'?undefined:'http://localhost/v1', apiKey: 'k' };
       await send(spec, wireEffort(resolveProfile(spec), 'none'), fetch);
     }
     expect(bodies[0].reasoning_effort).toBe('none');
@@ -133,7 +133,7 @@ describe('a refused field', () => {
             chunk({}, 'stop', { prompt_tokens: 5, completion_tokens: 1 }),
           ]),
     );
-    const result = await send({ kind: 'openai-compatible', modelName: 'm', baseUrl: 'http://x/v1' }, 'low', fetch);
+    const result = await send({ kind: 'openai-compatible', modelName: 'm', baseUrl: 'http://localhost/v1' }, 'low', fetch);
     expect(bodies).toHaveLength(2);
     expect(bodies[1]).not.toHaveProperty('reasoning_effort');
     expect({ ...bodies[1], reasoning_effort: 'low' }).toEqual(bodies[0]);

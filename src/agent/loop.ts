@@ -152,7 +152,8 @@ export function stopsBatch(call: ToolCallRequest, outcome: CallOutcome): boolean
   const r = outcome.result;
   if (outcome.isError || outcome.handover) return true;
   if (!r) return false;
-  if (!r.ok) return true;
+  if (!r.ok || r.pageError || createsDebt(call.toolName, r)) return true;
+  if (call.toolName === 'tabs' && (call.input as { action?: string })?.action !== 'list') return true;
   const receipt = r.receipt;
   // If the action caused a navigation or opened a new tab, subsequent actions targeted at the previous DOM cannot proceed.
   if (receipt?.navigation || receipt?.newTab) return true;
@@ -730,7 +731,13 @@ export class AgentLoop {
     this.#doneRefusals = 0;
     const lost = unverifiedLines(this.#debt);
     if (lost.length) summary = `${summary}\n\n${lost.map(l => `- ${l}`).join('\n')}`;
-    return { call, kind, text: 'done: the run ends.', isError: false, done: { outcome: outcomeArg, summary } };
+    return {
+      call,
+      kind,
+      text: 'done: the run ends.',
+      isError: false,
+      done: { outcome: lost.length && outcomeArg === 'success' ? 'partial' : outcomeArg, summary },
+    };
   }
 
   /**
@@ -1104,18 +1111,44 @@ export class AgentLoop {
           kindOf(runnable[j].toolName, (runnable[j].input ?? {}) as Record<string, unknown>) === 'read'
         )
           j++;
+        // Bound work started before Stop. Turbo fans out independent reads only.
+        j = Math.min(j, i + (this.options.mode?.() === 'auto' ? 6 : 3));
         const group = runnable.slice(i, j);
-        const results = await Promise.all(group.map(c => this.#execute(c)));
+        const reads = new Map<string, Promise<CallOutcome>>();
+        const results = await Promise.all(
+          group.map(async c => {
+            if (c.invalid || !['snapshot', 'find', 'read'].includes(c.toolName)) return this.#execute(c);
+            const fingerprint = JSON.stringify([c.toolName, c.input]);
+            const prior = reads.get(fingerprint);
+            if (!prior) {
+              const first = this.#execute(c);
+              reads.set(fingerprint, first);
+              return first;
+            }
+            const shared = await prior;
+            return { ...shared, call: c };
+          }),
+        );
         for (const o of results) {
           outcomes.push(o);
           await this.#record(o);
         }
         i = j;
+        if (i < runnable.length && (this.hasSteering() || results.some(o => o.isError || o.result?.pageError))) {
+          await skipRest(i, this.hasSteering() ? SKIP_STEERING : SKIP_CHANGED);
+          return outcomes;
+        }
         continue;
       }
       // A later call whose target the last diff removed, or a message from the user, stops the batch.
       const ref = targetRef((call.input ?? {}) as Record<string, unknown>);
-      if (ref && removed.has(ref)) {
+      if (
+        (ref && removed.has(ref)) ||
+        (i > 0 &&
+          kind === 'mutate' &&
+          outcomes.at(-1)?.kind === 'read' &&
+          outcomes.some(o => o.result?.page?.changed === 'diff'))
+      ) {
         await skipRest(i, SKIP_CHANGED);
         return outcomes;
       }
@@ -1130,7 +1163,7 @@ export class AgentLoop {
         }
       }
       const isLastMutation = i === lastMutateIndex;
-      const isLastInBatch = i === runnable.length - 1 || isLastMutation;
+      const isLastInBatch = i === runnable.length - 1 || isLastMutation || kind === 'mutate';
       const o = await this.#execute(call, isLastInBatch);
       outcomes.push(o);
       await this.#record(o);

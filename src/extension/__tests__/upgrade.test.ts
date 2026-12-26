@@ -185,7 +185,7 @@ describe('the move', () => {
 
     const providers = data['nb.providers'] as ProviderConfig[];
     expect(providers.map(p => p.id)).toContain('anthropic');
-    expect(data['nb.keys']).toMatchObject({ anthropic: 'sk-ant-fake' });
+    expect(data['nb.keys']).toBeUndefined();
     expect(data['nb.settings']).toMatchObject({
       defaultModel: { providerId: 'anthropic', model: 'claude-opus-5-5' },
       reasoning: 'high',
@@ -284,7 +284,7 @@ describe('the move', () => {
     });
     await upgradeFromOldVersion();
     expect((data['nb.providers'] as ProviderConfig[])[0]).toEqual(mine);
-    expect(data['nb.keys']).toMatchObject({ mine: 'sk-mine', anthropic: 'sk-newer', openai: 'sk-fake-openai' });
+    expect(data['nb.keys']).toEqual({ mine: 'sk-mine', anthropic: 'sk-newer' });
     expect(data['nb.settings']).toEqual({ defaultModel: { providerId: 'mine', model: 'gpt-6-luna' } });
     expect((data['nb.siteRules'] as Record<string, unknown>)['bank.example.com']).toEqual({
       rule: 'ask',

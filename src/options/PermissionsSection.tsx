@@ -17,7 +17,7 @@ const EMPTY: Record<string, SiteRuleEntry> = {};
 
 /** The three rules, each with what it does, listed above the sites. */
 const RULES = [
-  ['perm.allow', 'perm.allowHint'],
+
   ['perm.ask', 'perm.askHint'],
   ['perm.block', 'perm.blockHint'],
 ] as const;
@@ -46,7 +46,7 @@ function date(iso?: string): string {
 export function PermissionsSection() {
   const rules = useStorage(siteRulesStorage, EMPTY);
   const [site, setSite] = useState('');
-  const [rule, setRule] = useState<SiteRule>('allow');
+  const [rule, setRule] = useState<SiteRule>('ask');
   const [error, setError] = useState(false);
   const sites = Object.entries(rules).sort(([a], [b]) => a.localeCompare(b));
   const setRuleOf = (key: string, value: SiteRule) =>
@@ -86,9 +86,9 @@ export function PermissionsSection() {
                     <td className="py-2">
                       <Select
                         aria-label={t('perm.ruleFor', { site: key })}
-                        value={entry.rule}
+                        value={entry.rule==='allow'?'ask':entry.rule}
                         onChange={e => void setRuleOf(key, e.target.value as SiteRule)}>
-                        <option value="allow">{t('perm.allow')}</option>
+
                         <option value="ask">{t('perm.ask')}</option>
                         <option value="block">{t('perm.block')}</option>
                       </Select>
@@ -133,7 +133,7 @@ export function PermissionsSection() {
               className="w-64"
             />
             <Select aria-label={t('perm.rule')} value={rule} onChange={e => setRule(e.target.value as SiteRule)}>
-              <option value="allow">{t('perm.allow')}</option>
+
               <option value="ask">{t('perm.ask')}</option>
               <option value="block">{t('perm.block')}</option>
             </Select>

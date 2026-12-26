@@ -144,6 +144,7 @@ export function kindOf(tool: string, args: Record<string, unknown>): ToolKind {
 
 /** Page actions that create verification debt. */
 export const PAGE_ACTIONS = new Set([
+  'drag',
   'click',
   'set',
   'fill_form',

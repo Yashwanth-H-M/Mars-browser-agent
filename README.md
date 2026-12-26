@@ -1,206 +1,31 @@
-<h1 align="center">
-  🪐 Mars: Fully Agentic Browser
-</h1>
+# Mars — Autonomous Browser Intelligence
 
-<p align="center">
-  <strong>The world's fastest, fully agentic AI web browser extension.</strong><br>
-  Built for high-speed web automation, real-time browser control, and a choice of cloud or local AI models.
-</p>
+Development checkpoint 0.9.0 (not a production release) based on [Mars-browser-agent](https://github.com/Yashwanth-H-M/Mars-browser-agent) at acfe2390c968b6bbb6d8826b6485ac8c37502d82. The extension uses a model to plan, inspect pages, call browser tools and check outcomes. Use it only on public test pages in a separate Chrome profile without sensitive accounts. This is not a production release.
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Version-v0.3.1-blue?style=for-the-badge" alt="Version 0.3.1" />
-  <img src="https://img.shields.io/badge/Status-Ultra--Fast-brightgreen?style=for-the-badge" alt="Ultra Fast" />
-  <img src="https://img.shields.io/badge/Agent-Autonomous-orange?style=for-the-badge" alt="Autonomous Agent" />
-  <img src="https://img.shields.io/badge/Architecture-CDP--Native-blue?style=for-the-badge" alt="CDP Native" />
-  <img src="https://img.shields.io/badge/AI_Providers-Cloud_or_Local-purple?style=for-the-badge" alt="Cloud or local AI providers" />
-  <img src="https://img.shields.io/badge/License-Apache--2.0-yellow?style=for-the-badge" alt="License" />
-</p>
+## Start
 
----
+1. Extract the **WXT extension ZIP**. In Chrome 125 or newer, go to chrome://extensions, enable Developer mode and use Load unpacked on the folder containing manifest.json. The source ZIP is for development.
+2. Follow Welcome → Model. Choose a provider, enter your own API key or start a local tool-calling model. Use Find models, select your model and test tool calling. Cloud tests can use multiple API requests and incur charges. Never paste credentials into the chat. Use Settings → Providers to reconnect when the browser session ends.
+3. Review Access. Allow tab grouping, notifications or downloads only if useful. Open a public test page, open Mars from the toolbar and enter a task. Attach other tabs explicitly. Test a simple summary with source citations first.
+4. Agent handles routine work directly. Turbo permits wider independent read batches. Both require approval for classified submissions, deletions, file saves and uploads. Take over payments, consent and sign-in. Stop with the stop button or Escape when the panel has focus. Stop cannot undo a dispatched action.
 
-## ⚡ What is Mars?
+## Data and limits
 
-**Mars** is a state-of-the-art, fully autonomous AI web browser extension for Chrome and Edge. Operating directly in your browser's side panel, Mars observes live web pages, plans actions, navigates, types, clicks, fills complex forms, coordinates parallel workflows across multiple tabs, solves coding challenges, and completes multi-question assessments—all with blazing speed and deterministic precision.
+OpenAI, Anthropic, Gemini, OpenRouter, custom OpenAI-compatible servers, Ollama and LM Studio are supported by the code. Use HTTPS for trusted custom services. Local model addresses are limited to loopback, with the usual Ollama or LM Studio API path. Endpoints must support structured calls. A tool test is a compatibility check, not an assurance of accurate actions. A remote provider receives prompts and relevant page data, including images or attachments when used. Local servers may themselves forward requests. New keys use extension session storage, scoped by provider and endpoint. Previous versions' local records are not securely erased by upgrading. History, settings and attachments persist locally. Settings → Data includes deletion controls.
 
-Unlike slow, brittle web automation wrappers that take minutes to click through forms, Mars is engineered with a **low-latency deterministic execution engine** that makes autonomous web interaction feel instantaneous.
+The extension requests broad site access and debugger control. Classification and prompt defenses are fallible. Review actions and sources. Pages can change or contain hostile instructions. Avoid confidential or consequential tasks. Only browser workflows are supported. No native Excel control. No vendor performance comparison has been established.
 
----
+## Rebuild
 
-## 🚀 Key Features & Superpowers
+Use Node 24 and the pinned pnpm 10.34.7. From the source directory run the following commands.
 
-### ⚡ Blazing Speed & Engineered Performance
-* **Sub-50ms Settle Loops:** Replaced traditional multi-second polling with an ultra-responsive 30ms adaptive settle cycle, cutting action verification from 1,500ms to under 60ms.
-* **Instant Actionability Engine:** Element bounds and coordinate stability are validated with sub-20ms precision, eliminating redundant CDP roundtrips before clicking or typing.
-* **Intelligent Action Batching:** Rather than wasting 5–10 seconds of LLM inference on every single button press, Mars batches sequential inputs, field fills, and clicks into single-turn executions with atomic verification.
-* **Proactive Context Elision & Turn Pacing:** Keeps conversation history lean (~10k–14k tokens) by automatically eliding superseded DOM outlines into compact stubs (`[tab X rev Y: page content elided]`). Cuts Tokens-Per-Minute (TPM) usage by **~80%**, allowing Mars to run 20+ questions continuously without hitting API rate limits or 429 backoff stalls.
-* **Zero-Lag Navigation:** Smart lifecycle detection moves forward as soon as document rendering stabilizes, never hanging on background analytics requests.
-
-### 🧠 True Autonomous Agentic Power
-* **Independent Visual Multi-Cursor Overlay:** Real-time visual secondary cursor rendering the agent's exact interactions (clicks, smooth hovers, scroll ripples, action badges). Completely decoupled from your physical mouse/keyboard—you can browse freely without interrupting the agent.
-* **Dynamic Prompt Dashboard & Isolated Personas:** Quick-switch UI inside the composer to create, customize, and switch between isolated system prompts:
-  * **Default Hybrid:** High-speed autonomous execution for coding platforms and quizzes.
-  * **Master MCQ Specialist:** Dedicated multi-question quiz and assessment solver with strict choice-first validation, automatic submission, and seamless question advancement.
-  * **Master Coding Specialist:** Dedicated to online judges (LeetCode, HackerRank, CodeChef, CCBP/SGU) with starter template preservation and self-healing.
-* **Full Inch-to-Inch Audit Logging:** Export complete, transparent diagnostic logs with one click. Captures raw model reasoning tokens, full system prompts, exact DOM outlines, and tool execution receipts for offline auditing in Notepad.
-* **Stable Element Ref Registry:** In-page isolated probes assign stable identifiers (`[e1]`, `[e2]`) based on Chrome's native accessibility tree. Elements fail-closed if the DOM reflows, preventing mis-clicks.
-* **Verification Debt Tracking:** Deterministically inspects DOM mutations, URL changes, and HTTP network side-effects to prove that an action succeeded before completing a task.
-* **Assessment & Forfeit Safeguards:** Automatically detects and refuses accidental clicks on quiz forfeit buttons (`End Practice`, `Restart Practice`, `Quit Practice`), while safely enabling the final submission button (`END ASSESSMENT`) upon test completion.
-
-### 🛡️ Privacy & browser permissions
-* **No Mars backend:** The extension runs in your browser and connects directly to the model endpoint you configure. Mars does not require its own account. A cloud provider may require an account or API key.
-* **Cloud and local models handle data differently:** With a cloud model, your prompts and relevant page content go to that provider. Depending on the feature you use, requests can also include screenshots or voice audio. For on-device model processing, configure a model endpoint running on your own computer.
-* **API key storage:** Mars saves provider keys in browser-local extension storage. It does not add its own encryption layer. A provider key is used to authenticate requests to that provider.
-* **Why the permissions are broad:** Mars uses Chrome’s debugger and site access to read pages and carry out the browser tasks you give it. Review the extension’s permissions before installing and avoid sending sensitive information to a model unless you’re comfortable with that provider’s handling of it.
-* **Controls and safeguards:** Mars separates page content from instructions to reduce prompt-injection risk. This is a mitigation, not a guarantee. Choose Ask Mode when you want the extension to pause for confirmation on supported actions, and review sensitive submissions yourself.
-
-Read more in the [Privacy Policy](PRIVACY.md) and [Security Policy](SECURITY.md).
-
----
-
-## 🤖 Universal Model Support
-
-Mars connects out of the box to any model provider using the Vercel AI SDK:
-
-| Category | Supported Providers & Models |
-| :--- | :--- |
-| **Cloud APIs** | **Google Gemini** (2.5 Flash, 3.1 Flash Lite, 2.0 Pro), **Anthropic Claude** (3.7 Sonnet, 3.5 Haiku), **OpenAI** (GPT-4o, o1, o3-mini), **OpenRouter**, **xAI Grok**, **DeepSeek**, **Mistral** |
-| **Local Model Endpoints** | **Ollama**, **LM Studio**, **vLLM**, and **llama.cpp** via standard OpenAI-compatible endpoints |
-| **Vision Models** | Full screenshot and image understanding for visual layout reasoning |
-| **Voice Input** | Native real-time voice transcription using Gemini and OpenAI speech models |
-
----
-
-## 🛠️ Quick Start & Installation
-
-### Option 1: Direct Download (Ready to Use — No Node.js Required)
-
-1. Download the pre-built extension zip:
-   - **[⬇️ Download `mars-0.3.1.zip`](https://github.com/Yashwanth-H-M/Mars-Fully-Agentic-Browser/raw/main/releases/mars-0.3.1.zip)** (or from [GitHub Releases](https://github.com/Yashwanth-H-M/Mars-Fully-Agentic-Browser/releases)).
-2. Unzip `mars-0.3.1.zip` into a folder on your computer.
-3. Open your browser and navigate to:
-   - **Chrome:** `chrome://extensions`
-   - **Edge:** `edge://extensions`
-4. Enable **Developer mode** (toggle in the top-right corner).
-5. Click **Load unpacked** and select the extracted folder.
-6. Pin Mars and press `Alt+Shift+N` (or click the Mars icon) to launch!
-
----
-
-### Option 2: Build from Source
-
-#### 1. Prerequisites
-* **Node.js:** `v24.x` (LTS)
-* **pnpm:** `10.x` (run via `corepack pnpm` if not globally installed)
-* **Browser:** Google Chrome or Microsoft Edge
-
-#### 2. Build the Extension
-```bash
-# Clone the repository
-git clone https://github.com/Yashwanth-H-M/Mars-Fully-Agentic-Browser.git
-cd Mars-Fully-Agentic-Browser
-
-# Install dependencies
-corepack pnpm install
-
-# Build the extension into dist/
+```sh
+corepack pnpm install --ignore-scripts --frozen-lockfile
+corepack pnpm exec wxt prepare
+corepack pnpm exec tsc --noEmit
+corepack pnpm exec vitest run --maxWorkers=2
+corepack pnpm exec vitest run lab/__tests__ --maxWorkers=2
 corepack pnpm build
-
-# Or package into a zip:
-corepack pnpm zip
 ```
 
-#### 3. Load into Your Browser
-1. Open `chrome://extensions` (or `edge://extensions`).
-2. Toggle on **Developer mode** (top-right corner).
-3. Click **Load unpacked** and select the `dist/` folder inside the project.
-4. Pin the **Mars** icon to your browser toolbar.
-5. Press `Alt+Shift+N` to start using Mars!
-
----
-
-## 🏆 Why Mars is Superior to the Upstream Baseline (Source Code Version)
-
-Mars was built by overhauling the original upstream prototype (originally evolved from NanoBrowser) to fix critical architectural flaws, eliminate crashes on real-world sites, and drastically increase execution speed.
-
-### Quick Comparison
-
-| Capability | Upstream Baseline | Mars v0.3.1 | Advantage |
-| :--- | :--- | :--- | :--- |
-| **Settle Latency** | 1,500ms – 2,500ms polling | **Sub-50ms** adaptive settle loops | **5x faster** action execution |
-| **Action Throughput** | 1 action per LLM turn | **Multi-Action Atomic Batching** | 3–4 actions per turn |
-| **Context & Token Usage** | Explodes to 50k–70k tokens | **Proactive Context Elision (~12k tokens)** | **80% TPM reduction**, no rate-limit freezes |
-| **Cloud Turn Spacing** | Unpaced $\to$ HTTP 429 stalls | **Adaptive 1.2s cloud API pacing** | Continuous 20+ question runs |
-| **Unicode & Math Safety** | HTTP 400 crash on math/emojis | **`safeSlice()` surrogate boundary check** | Zero `[json.exception.parse_error.101]` crashes |
-| **Target Resolution** | Empty text matches all elements | **Guarded non-empty queries & clean check** | Deterministic element targeting |
-| **Hover & Mouseover** | Flaky single-point dispatch | **Two-stage approach hover (+5px $\to$ target)** | 100% reliable CSS dropdowns & tooltips |
-| **Drag & Drop / Tooltips** | Pruned as static layout divs | **First-class droppable & tooltip detection** | Visible dropzones & hover triggers |
-| **Code Editor Safety** | Wipes starter code via `type()` | **Enforced `set()` & template preservation** | Zero C++ syntax errors on online judges |
-| **Assessment Protection** | Accidental clicks on `End Practice` | **Hard forfeit action defenses** | Protects test scores from being aborted |
-| **System Prompts** | Single monolithic prompt | **Dynamic Dashboard with 4 isolated personas** | No prompt confusion between coding & quizzes |
-| **Visual Telemetry** | Invisible agent actions | **Independent visual multi-cursor overlay** | Real-time visual feedback without mouse locking |
-| **Diagnostic Auditing** | Minimal console logs | **1-click inch-to-inch audit logs for Notepad** | Instant debugging of model reasoning & DOM |
-
-For deep technical details, benchmarks, and commit histories, see **[README_IMPROVEMENTS.md](README_IMPROVEMENTS.md)**.
-
----
-
-## 💡 What You Can Ask Mars To Do
-
-> *"Search Amazon for noise-cancelling headphones under $100 with at least 4.5 stars, compare the top 3 results, and put their specs in a table."*
-
-> *"Solve this entire 15-question MCQ practice assessment on Binomial Distribution, select each answer, submit, and proceed to the next question."*
-
-> *"Go to LeetCode problem #1, write the optimal two-pointer solution in Python, run sample testcases, fix any syntax issues, and submit."*
-
-> *"Fill out this entire registration form with my details, but stop and let me review before clicking Submit."*
-
-> *"Extract all table rows from this financial dashboard across all pages and export them as a CSV."*
-
----
-
-## 💻 Developer Commands
-
-| Command | Action |
-| :--- | :--- |
-| `pnpm dev` | Start live development mode with auto-reload in Chrome |
-| `pnpm build` | Compile the production extension into `dist/` |
-| `pnpm zip` | Package the extension into `dist-zip/mars-<version>.zip` |
-| `pnpm type-check` | Run strict TypeScript validation across all modules |
-| `pnpm lint` | Enforce ESLint rules and architectural module boundaries |
-| `pnpm test` | Run fast unit tests via Vitest |
-| `pnpm autorun scenarios` | Execute headless browser automation checks on local fixtures |
-
----
-
-## 🏛️ Architecture Overview
-
-Mars is structured into two clean, decoupled architectural layers:
-
-```
-┌──────────────────────────────────────────────────────────────────┐
-│                   Mars Extension Agent Layer                     │
-│  - Frontier UI: Prompt Dashboard, Glassmorphic Composer, Modes   │
-│  - Independent Visual Multi-Cursor Engine (zero user collision)  │
-│  - One agent loop per conversation with dynamic debt clearing    │
-│  - Proactive context elision & adaptive cloud turn pacing        │
-│  - Deep audit logging with model reasoning & raw outline states  │
-│  - Multi-provider Vercel AI SDK integration                     │
-└─────────────────────────────────┬────────────────────────────────┘
-                                  │ Typed Message Protocol
-┌─────────────────────────────────▼────────────────────────────────┐
-│                   Browser Control Layer (Deterministic)          │
-│  - Native Chrome DevTools Protocol (CDP) via chrome.debugger     │
-│  - Puppeteer frame & multi-session management                    │
-│  - Stable Ref Registry & in-page isolated probe                  │
-│  - Sub-50ms Actionability & Settle Evidence Engine               │
-│  - Strict Navigation Guards, Boundary Defusers & Forfeit Defense │
-└──────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## 📄 License & Attribution
-
-Mars is open-source software created and maintained by **Yashwanth H M**, licensed under the **[Apache License 2.0](LICENSE)**.
-
-You are free to use, modify, distribute, and build upon Mars for personal, commercial, or academic purposes under the terms of the Apache 2.0 License.
+Load dist/ unpacked. Do not enable WXT_AUTORUN_URL. Production excludes the developer RPC and test panel. Historical design notes and fixtures in the upstream repository do not describe this build. This development branch contains the provider reliability and interface redesign checkpoint. Reported verification: 852 offline tests passed, four live-provider tests skipped; TypeScript and WXT build passed. Native Chromium, actual browser worker/CDP behavior, live model inference, remaining dialog/accessibility checks, and competitive benchmarks are not verified. The current stable release and website download are unchanged.

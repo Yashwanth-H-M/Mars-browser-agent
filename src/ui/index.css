@@ -1,99 +1,749 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
-
-/*
- * The brand (the Nanobrowser brandbook). Primary #0073DC and sky #19C2FF on a pale sky canvas in light; a deep navy
- * canvas in dark. Text colours meet WCAG AA on the canvas, the surfaces and the cards. Fonts are the system's: sans for
- * the interface, and the system's serif for answers, as in Claude in Chrome's side panel.
- */
 :root {
-  --nb-canvas: 250 251 253;
-  --nb-bg: 255 255 255;
-  --nb-fg: 15 27 45;
-  --nb-muted: 91 107 130;
-  --nb-border: 214 227 240;
-  --nb-surface: 234 244 252;
-  --nb-accent: 0 115 220;
-  --nb-accent-strong: 0 95 184;
-  --nb-sky: 25 194 255;
-  --nb-link: 0 104 201;
-  --nb-auto: 180 83 9;
-  --nb-shadow: 30 70 150;
+  --nb-canvas: 247 246 242;
+  --nb-bg: 255 255 253;
+  --nb-fg: 31 29 39;
+  --nb-muted: 94 90 105;
+  --nb-border: 221 218 226;
+  --nb-surface: 240 237 246;
+  --nb-accent: 99 65 208;
+  --nb-link: 88 53 189;
+  --nb-sky: 130 105 212;
+  --nb-accent-strong: 78 43 179;
+  --nb-shadow: 53 46 78;
+  --nb-auto: 108 58 183;
+}
+.dark {
+  --nb-canvas: 22 21 26;
+  --nb-bg: 31 30 37;
+  --nb-fg: 247 245 242;
+  --nb-muted: 184 179 199;
+  --nb-border: 67 64 80;
+  --nb-surface: 47 44 58;
+  --nb-accent: 116 81 222;
+  --nb-sky: 160 139 239;
+  --nb-link: 195 177 255;
+  --nb-accent-strong: 105 72 210;
+  --nb-auto: 204 182 255;
+}
+:root {
+  --ink: rgb(var(--nb-fg));
+  --quiet: rgb(var(--nb-muted));
+  --line: rgb(var(--nb-border));
+  --sheet: rgb(var(--nb-bg));
+  --tint: rgb(var(--nb-surface));
+  --violet: rgb(var(--nb-link));
+  --depth: 0 2px 4px #15063904, 0 16px 46px -30px #160f4840;
   color-scheme: light;
 }
-
 .dark {
-  --nb-canvas: 10 18 32;
-  --nb-bg: 17 29 50;
-  --nb-fg: 238 244 255;
-  --nb-muted: 148 166 192;
-  --nb-border: 40 58 88;
-  --nb-surface: 26 42 69;
-  --nb-accent: 0 115 220;
-  --nb-accent-strong: 26 132 232;
-  --nb-sky: 25 194 255;
-  --nb-link: 92 176 255;
-  --nb-auto: 251 191 36;
-  --nb-shadow: 0 8 24;
   color-scheme: dark;
 }
-
 html,
 body,
 #app-container {
   height: 100%;
 }
-
-body {
-  @apply bg-nb-canvas font-sans text-sm leading-normal text-nb-fg antialiased;
+body,
+body .font-serif,
+body .nb-prose {
+  font:
+    14px/1.5 'Inter',
+    system-ui,
+    -apple-system,
+    'Segoe UI',
+    sans-serif;
+  color: var(--ink);
+  background-color: rgb(var(--nb-canvas));
+  -webkit-font-smoothing: antialiased;
 }
-
-/* Checkboxes, radios and sliders in the brand's blue. */
-input,
-progress {
-  accent-color: rgb(var(--nb-accent));
+body .font-serif,
+body .nb-prose {
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
 }
-
-h1,
-h2,
-h3 {
-  @apply tracking-tight;
+button,
+select,
+summary {
+  cursor: pointer;
 }
-
+button:disabled {
+  cursor: default;
+}
+:focus-visible {
+  outline: 2px solid var(--violet);
+  outline-offset: 3px;
+}
 ::selection {
-  @apply bg-nb-sky/30;
+  background: rgb(var(--nb-sky) / 0.29);
 }
-
-/* The brand's wave behind the welcome and microphone pages; a navy field in dark. */
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes enterOrbit {
+  from {
+    opacity: 0;
+    transform: translateY(20px) rotate(-6deg) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+@keyframes breathe {
+  50% {
+    box-shadow: 0 0 0 5px rgb(var(--nb-sky) / 0.2);
+  }
+}
+.mars-button {
+  font-weight: 550;
+  min-height: 37px;
+  border-radius: 11px;
+  transition:
+    background 0.15s,
+    transform 0.15s;
+}
+.mars-button[data-variant='primary'] {
+  box-shadow:
+    inset 0 1px #ffffff26,
+    0 2px 5px #21085a1a;
+}
+.mars-button:not(:disabled):active {
+  transform: translateY(1px);
+}
+.mars-notice {
+  overflow-wrap: anywhere;
+  animation: rise 0.2s ease-out;
+}
+.mars-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 700;
+  letter-spacing: -0.055em;
+  font-size: 23px;
+}
 .nb-wave {
-  background:
-    url('/brand/wave.jpg') center top / cover no-repeat fixed,
-    rgb(var(--nb-canvas));
+  background: radial-gradient(ellipse at top, var(--tint), transparent 72%);
 }
-.dark .nb-wave {
-  background: linear-gradient(140deg, #0b1730 0%, #0c1626 40%, #0a1220 70%, #0f1c34 100%) fixed;
+.nb-wave main {
+  animation: rise .25s ease-out;
+}
+.mars-brand img {
+  aspect-ratio: 1;
+}
+.mars-setup {
+  max-width: 1280px;
+  margin: auto;
+  display: grid;
+  grid-template-columns: 42% 1fr;
+  min-height: 100dvh;
+  padding: 22px;
+}
+.mars-sky,
+.orbit-print {
+  isolation: isolate;
+  position: relative;
+  overflow: hidden;
+  background: radial-gradient(ellipse at 45% 62%, #392763 0, #201934 42%, #151424 78%);
+  border-radius: 28px;
+  color: #faf7fd;
+}
+.mars-sky {
+  position: sticky;
+  top: 22px;
+  height: calc(100dvh - 44px);
+  min-height: 400px;
+  padding: clamp(24px, 3vw, 44px);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+.mars-planet,
+.orbit-print i {
+  position: absolute;
+  inset: -4% -26% 0;
+  z-index: -1;
+  background: url('/orbit.svg') no-repeat center/contain;
+  animation: enterOrbit 1s cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+.mars-caption {
+  font-size: 13px;
+  letter-spacing: 0.025em;
+  color: #e2d8fa;
+}
+.mars-setup-body {
+  align-self: center;
+  width: 100%;
+  max-width: 684px;
+  padding: 42px clamp(24px, 5vw, 80px);
+  margin-inline: auto;
+  min-width: 0;
+}
+.mars-steps {
+  display: flex;
+  gap: 10px;
+  margin-bottom: 32px;
+}
+.mars-steps span {
+  border-top: 3px solid var(--line);
+  padding-top: 9px;
+  font-size: 12px;
+  font-weight: 520;
+  flex: 1;
+  color: var(--quiet);
+}
+.mars-steps span[data-past='true'] {
+  border-color: rgb(var(--nb-sky) / 0.65);
+}
+.mars-steps span[aria-current] {
+  border-color: var(--violet);
+  color: var(--violet);
+}
+.mars-stage,
+.settings-shell main,
+.mars-home,
+[role='dialog'] {
+  animation: rise 0.24s ease-out;
+}
+.mars-stage > h1,
+.settings-shell main > h1,
+.mars-home > h2 {
+  font-size: clamp(30px, 3.4vw, 46px);
+  font-weight: 620;
+  line-height: 1.11;
+  letter-spacing: -0.05em;
+  outline: none;
+  text-wrap: balance;
+}
+.mars-lead {
+  font-size: 17px;
+  line-height: 1.58;
+  letter-spacing: -0.015em;
+  margin: 16px 0;
+  color: var(--quiet);
+}
+.setup-intro {
+  margin: 26px 0;
+  padding: 2px 0 0;
+  border-top: 1px solid var(--line);
+}
+.setup-intro h2 {
+  font-size: 16px;
+  letter-spacing: -0.024em;
+  margin: 19px 0 3px;
+  font-weight: 620;
+}
+.setup-intro p,
+.mars-note,
+.session-note {
+  color: var(--quiet);
+  line-height: 1.56;
+  overflow-wrap: anywhere;
+}
+.mars-caution {
+  font-size: 13px;
+  color: var(--quiet);
+}
+.mars-choice {
+  display: flex;
+  gap: 4px;
+  margin: 24px 0 12px;
+  background: var(--tint);
+  border-radius: 14px;
+  padding: 4px;
+}
+.mars-choice button {
+  flex: 1;
+  border-radius: 10px;
+  padding: 9px;
+  font-weight: 600;
+  color: var(--quiet);
+}
+.mars-choice button[aria-pressed='true'] {
+  background: var(--sheet);
+  box-shadow: 0 1px 5px #130d2520;
+  color: var(--violet);
+}
+.mars-note {
+  font-size: 13px;
+  margin: 12px 0;
+}
+.mars-note summary {
+  color: var(--violet);
+}
+.mars-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 18px;
+  flex-wrap: wrap;
+  margin-top: 26px;
+}
+.mars-footer .mars-later {
+  color: var(--quiet);
+  font-size: 13px;
+}
+.mars-footer .mars-button[data-variant='primary'],
+.connect-link {
+  padding: 12px 19px;
+  border-radius: 14px;
+}
+.mars-footer button:first-child:not(:only-child) {
+  margin-right: auto;
+}
+.mars-stage fieldset label,
+.mars-stage fieldset label > span {
+  min-width: 0;
+}
+.mars-stage fieldset label > input,
+.mars-stage fieldset select {
+  width: 100%;
+}
+:is(.settings-shell, .mars-setup) :is(select, input:not([type='checkbox'], [type='radio'])) {
+  min-height: 40px;
+  min-width: 0;
+  border-radius: 10px;
+}
+:is(.settings-shell, .mars-setup) label > span:first-child {
+  font-size: 13px;
+  color: var(--ink);
+}
+.settings-shell {
+  margin: auto;
+  max-width: 1140px;
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: clamp(24px, 5vw, 80px);
+  padding: 48px 32px;
+}
+.settings-shell > aside {
+  align-self: start;
+  position: sticky;
+  top: 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+}
+.settings-shell > aside > .mars-brand {
+  padding-left: 12px;
+}
+.settings-shell nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.settings-shell nav button,
+.settings-shell aside > a {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  font-weight: 530;
+  text-align: left;
+  color: var(--quiet);
+}
+.settings-shell nav button:hover,
+.settings-shell aside > a:hover,
+.persona:hover,
+.work-actions button:hover {
+  background: var(--tint);
+  color: var(--ink);
+}
+.settings-shell nav button[aria-current] {
+  background: var(--sheet);
+  color: var(--violet);
+  box-shadow: var(--depth);
+  font-weight: 620;
+}
+.settings-shell main {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+.mars-caption-label {
+  font-size: 11px;
+  font-weight: 640;
+  letter-spacing: 0.115em;
+  text-transform: uppercase;
+  color: var(--quiet);
+}
+.settings-shell main > h1 {
+  font-size: 34px;
+  margin: -12px 0 8px;
+}
+.settings-card,
+.voice-details {
+  border: 1px solid rgb(var(--nb-border) / 0.78);
+  border-radius: 19px;
+  padding: clamp(17px, 2.4vw, 30px);
+  box-shadow: var(--depth);
+  min-width: 0;
+  background: var(--sheet);
+  overflow-wrap: anywhere;
+}
+.settings-card h3 {
+  font-size: 18px;
+  letter-spacing: -0.025em;
+}
+.mars-stage .settings-card {
+  padding: 19px;
+  margin: 16px 0;
+}
+.connected-label {
+  color: var(--violet);
+  font-size: 13px;
+  font-weight: 600;
+}
+.provider-monogram {
+  display: grid;
+  place-items: center;
+  background: var(--tint);
+  color: var(--violet);
+  border-radius: 11px;
+  width: 34px;
+  height: 34px;
+  font-weight: 650;
+}
+.provider-record {
+  border-top: 1px solid var(--line);
+}
+.session-note {
+  font-size: 13px;
+  padding: 13px 16px;
+  border-radius: 12px;
+  background: var(--tint);
+}
+.voice-details > summary {
+  font-size: 16px;
+  font-weight: 600;
+}
+.voice-details .settings-card {
+  box-shadow: none;
+  padding: 16px 0 0;
+  border: none;
 }
 
-/* The panel's new-chat page, after Gemini in Chrome's: the brand background's strongest blue band, turned upside down
-   and shrunk to 16 by 8 pixels so it spreads into a soft field, fills the lower 65% and fades in from the middle, under
-   the quick start and the composer; a blue glow at the bottom of the navy field in dark. */
-.nb-start {
-  background:
-    linear-gradient(to bottom, #f6fcff 35%, rgb(246 252 255 / 0) 75%),
-    url('/brand/panel-wave.png') center bottom / 100% 65% no-repeat,
-    #f6fcff;
+.workshop {
+  min-height: 0;
+  background: rgb(var(--nb-canvas));
 }
-.dark .nb-start {
-  background: radial-gradient(120% 45% at 30% 100%, rgb(0 115 220 / 0.25), transparent 70%), rgb(var(--nb-canvas));
+.work-head,
+.scope-line,
+.run-strip,
+.work-actions,
+.persona,
+.scope-title {
+  display: flex;
+  align-items: center;
+  min-width: 0;
 }
-
-/* The settings page's field: the plain canvas in light, as under the panel's conversation, so the forms read calmly
-   and the page matches the panel; a navy gradient in dark. */
-.dark .nb-field {
-  background: linear-gradient(140deg, #0b1730 0%, #0c1626 40%, #0a1220 70%, #0f1c34 100%) fixed;
+.work-head,
+.scope-line {
+  justify-content: space-between;
+  gap: 8px;
 }
-
+.work-head {
+  padding: 13px 15px 5px;
+}
+.work-head .mars-brand {
+  font-size: 20px;
+  gap: 8px;
+}
+.work-actions button {
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+}
+.work-actions svg {
+  width: 17px;
+  height: 17px;
+}
+.scope-line {
+  border-bottom: 1px solid var(--line);
+  padding: 4px 14px 10px 18px;
+  color: var(--quiet);
+  font-size: 12px;
+}
+.scope-dot,
+.pulse {
+  display: inline-block;
+  border-radius: 50%;
+  width: 7px;
+  height: 7px;
+  flex: none;
+  background: rgb(var(--nb-muted));
+}
+.scope-dot[data-ready='true'] {
+  background: #2c9976;
+}
+.scope-title,
+.persona {
+  gap: 7px;
+}
+.scope-title {
+  white-space: nowrap;
+  overflow: hidden;
+}
+.persona {
+  font-weight: 530;
+  padding: 5px 7px;
+  border-radius: 9px;
+  max-width: 49%;
+  flex-shrink: 0;
+  color: var(--violet);
+}
+.persona span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.run-strip,
+.loading-panel {
+  padding: 10px 16px;
+  gap: 10px;
+  font-size: 12px;
+  background: var(--tint);
+  font-weight: 600;
+}
+.run-strip span:last-child {
+  margin-left: auto;
+  color: var(--quiet);
+  font-weight: 450;
+}
+.pulse {
+  background: var(--violet);
+  animation: breathe 1.2s ease infinite;
+}
+.loading-panel {
+  display: flex;
+  align-items: center;
+  border-radius: 12px;
+}
+.mars-main {
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+  padding: 18px clamp(14px, 5vw, 24px) 14px;
+  display: flex;
+  flex-direction: column;
+}
+.mars-home {
+  margin: auto;
+  width: 100%;
+  max-width: 460px;
+  padding-bottom: 12px;
+}
+.orbit-print {
+  height: clamp(96px, 18dvh, 185px);
+  border-radius: 19px;
+  margin-bottom: 21px;
+}
+.orbit-print i {
+  inset: -53% -12% -53%;
+}
+.mars-home h2 {
+  font-size: clamp(24px, 7.2vw, 32px);
+  letter-spacing: -0.045em;
+}
+.mars-home > p {
+  color: var(--quiet);
+  font-size: 13.5px;
+  margin: 8px 0 18px;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+.connect-link {
+  background: rgb(var(--nb-accent));
+  color: white;
+  font-weight: 570;
+}
+.starter-list h3 {
+  margin-bottom: 6px;
+  font-size: 10.5px;
+}
+.starter-list button {
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 11px;
+  width: 100%;
+  padding: 10px 1px;
+  border-bottom: 1px solid var(--line);
+  transition: color 0.15s;
+}
+.starter-list button b {
+  font-size: 13.5px;
+  font-weight: 540;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.starter-list button:hover {
+  color: var(--violet);
+}
+.starter-list button span:first-child {
+  background: var(--tint);
+  font-size: 18px;
+  color: var(--violet);
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  width: 27px;
+  height: 27px;
+  line-height: 1;
+}
+.starter-list button span:last-child {
+  color: var(--quiet);
+  font-size: 15px;
+}
+.mars-composer {
+  background: var(--sheet);
+  border-radius: 20px;
+  box-shadow:
+    0 6px 20px -9px #20134526,
+    0 1px 2px #1100270a;
+}
+.mars-composer:focus-within {
+  border-color: rgb(var(--nb-sky));
+  box-shadow: 0 0 0 3px rgb(var(--nb-sky) / 0.12);
+}
+.mars-composer textarea {
+  min-height: 74px;
+}
+.compose-tools {
+  border-top: 1px solid rgb(var(--nb-border) / 0.65);
+  padding-top: 7px;
+}
+.compose-tools button {
+  min-height: 30px;
+}
+.workshop [role='dialog'],
+body [role='dialog'] {
+  max-width: 100vw;
+  border-color: var(--line);
+}
+[role='dialog'] h2 {
+  letter-spacing: -0.025em;
+}
+@media (max-height: 650px) {
+  .orbit-print {
+    height: 74px;
+    margin-bottom: 14px;
+  }
+  .mars-main {
+    padding-top: 12px;
+  }
+  .mars-composer textarea {
+    min-height: 52px;
+  }
+  .starter-list button {
+    padding: 6px 1px;
+  }
+}
+@media (max-width: 850px) {
+  .mars-setup {
+    display: block;
+    padding: 12px;
+  }
+  .mars-sky {
+    position: relative;
+    top: 0;
+    min-height: 0;
+    border-radius: 18px;
+    height: 90px;
+    flex-direction: row;
+    align-items: center;
+    padding: 20px;
+  }
+  .mars-caption {
+    display: none;
+  }
+  .mars-planet {
+    inset: -88% -24% -110% 14%;
+  }
+  .mars-setup-body {
+    padding: 26px 10px;
+  }
+  .mars-steps {
+    margin-bottom: 24px;
+  }
+  .settings-shell {
+    display: block;
+    padding: 22px 16px;
+  }
+  .settings-shell > aside {
+    position: relative;
+    top: 0;
+    gap: 16px;
+    margin-bottom: 22px;
+  }
+  .settings-shell > aside > .mars-brand {
+    padding-left: 0;
+  }
+  .settings-shell aside > a {
+    position: absolute;
+    right: 0;
+    top: -2px;
+  }
+  .settings-shell nav {
+    flex-direction: row;
+    overflow-x: auto;
+    padding: 4px 2px 9px;
+  }
+  .settings-shell nav button {
+    flex-shrink: 0;
+    padding: 9px 11px;
+    gap: 7px;
+  }
+  .settings-shell main > h1 {
+    font-size: 28px;
+    margin-bottom: 0;
+  }
+}
+@media (max-width: 520px) {
+  .mars-setup-body {
+    padding: 20px 6px;
+  }
+  .mars-sky {
+    height: 72px;
+  }
+  .mars-steps {
+    gap: 7px;
+  }
+  .mars-lead {
+    font-size: 15px;
+  }
+  .mars-footer {
+    gap: 10px;
+  }
+  .mars-footer .mars-button[data-variant='primary']:only-child {
+    width: 100%;
+  }
+  .mars-stage .settings-card {
+    padding: 14px;
+  }
+  .settings-shell {
+    padding: 18px 12px;
+  }
+  .provider-record > div,
+  .settings-card fieldset > div {
+    flex-wrap: wrap;
+  }
+}
 /* Thin, quiet scrollbars in the narrow panel. */
 * {
   scrollbar-width: thin;
@@ -171,3 +821,4 @@ h3 {
 .nb-table th {
   @apply bg-nb-surface font-semibold;
 }
+/* Mars 0.8 • shared surface system for the actual extension. */

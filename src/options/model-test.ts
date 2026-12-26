@@ -1,15 +1,12 @@
-// Testing one model, shared by Settings → Providers and the welcome page: the model's API first, then, for the whole
-// test, the probes of Test models. What was learnt is stored on the model's entry, unless the provider's address
-// changed meanwhile, since it describes the old server.
-import { detectContext, isCloudEndpoint, probeAsk, readModelInfo, testConnection } from '@src/llm';
+import { validateRoute } from '@src/llm/destination';
+import { detectContext, probeAsk, readModelInfo, testConnection } from '@src/llm';
 import type { ConnectionResult, LearntFacts } from '@src/llm';
 import { providersStorage } from '@src/store/settings';
 import type { ModelEntry, ProviderConfig } from '@src/store/settings';
 import { t } from '@src/ui/i18n';
 
 export interface ModelTest {
-  /** Absent when only the API was read. */
-  result?: ConnectionResult;
+  result: ConnectionResult;
   patch: Pick<ModelEntry, 'fromApi' | 'detectedContext' | 'noToolCalling'> & { tested?: Omit<LearntFacts, 'at'> };
 }
 
@@ -19,30 +16,64 @@ export interface ModelTest {
  */
 export function listProblem(error: unknown, local: boolean): { message: string; originRefused: boolean } {
   const e = error as Error & { status?: number; originRefused?: boolean };
-  return { originRefused: !!e.originRefused && local, message: e.status === 401 ? t('models.keyRefused') : e.message };
+  if (e?.name === 'TimeoutError')
+    return {
+      originRefused: false,
+      message: 'The request timed out. Check your connection or start the server, then retry.',
+    };
+  if (e?.status === 429) return { originRefused: false, message: 'Provider rate limit reached. Wait before retrying.' };
+  return {
+    originRefused: !!e?.originRefused && local,
+    message:
+      e?.status === 401
+        ? t('models.keyRefused')
+        : e?.status
+          ? 'Provider returned HTTP ' + e.status + '. Check access and retry.'
+          : 'Could not complete the request. Check the endpoint, key and server, then retry.',
+  };
 }
 
-/** Adding a model runs the whole test on a cloud endpoint, and reads only the API on a local one. */
-export const wholeTestOnAdd = (provider: ProviderConfig) => isCloudEndpoint(provider.kind, provider.baseUrl);
-
+/** Only run extra capability probes when explicitly requested. */
 export async function testModel(
   provider: ProviderConfig,
   modelName: string,
   apiKey: string,
-  whole: boolean,
+  signal: AbortSignal,
+  advanced = false,
 ): Promise<ModelTest> {
   const spec = { kind: provider.kind, modelName, apiKey, baseUrl: provider.baseUrl };
   const at = new Date().toISOString();
-  const api = await readModelInfo(spec);
-  const patch: ModelTest['patch'] = { fromApi: api ? { ...api, at } : undefined };
-  if (provider.kind === 'ollama' || provider.kind === 'lmstudio') patch.detectedContext = await detectContext(spec);
-  if (!whole) return { patch };
-  // The probes ask only what no source said: the stored overrides and answers, and what the API said just now.
+  try {
+    validateRoute(spec);
+  } catch {
+    return {
+      result: {
+        ok: false,
+        toolCalling: false,
+        ms: 0,
+        error: 'Use the official API, HTTPS for compatible APIs, or localhost for a local server.',
+      },
+      patch: {},
+    };
+  }
+  const local = spec.kind === 'ollama' || spec.kind === 'lmstudio';
+  const metadata = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+  const patch: ModelTest['patch'] = {};
+  // Listing already fetched the catalogue. A basic connection check needs no repeat cloud lookup.
+  if (advanced) {
+    const api = await readModelInfo(spec, fetch, metadata);
+    if (api) patch.fromApi = { ...api, at };
+  }
+  if (local) patch.detectedContext = await detectContext(spec, fetch, metadata);
+  signal.throwIfAborted();
   const stored = provider.models.find(m => m.name === modelName);
-  const ask = probeAsk({ ...spec, overrides: stored?.overrides, tested: stored?.tested, fromApi: patch.fromApi });
-  const result = await testConnection(spec, {}, ask);
+  const ask = advanced
+    ? probeAsk({ ...spec, overrides: stored?.overrides, tested: stored?.tested, fromApi: patch.fromApi })
+    : {};
+  const result = await testConnection(spec, {}, ask, signal, !advanced);
+  signal.throwIfAborted();
   if (result.ok) {
-    patch.noToolCalling = provider.kind === 'ollama' || provider.kind === 'lmstudio' ? false : !result.toolCalling;
+    patch.noToolCalling = !result.toolCalling;
     if (result.tested) patch.tested = result.tested;
   }
   return { result, patch };
@@ -52,11 +83,14 @@ export async function testModel(
  * Stores a test's patch on the model's entry, reading the list fresh. `tested` keeps its other answers: a field changes
  * only with a new answer to the same question. The old `reasoningSupport` field goes.
  */
-export async function saveTest(providerId: string, baseUrl: string | undefined, modelName: string, test: ModelTest) {
+export async function saveTest(provider: ProviderConfig, modelName: string, test: ModelTest, signal: AbortSignal) {
   const { tested, ...rest } = test.patch;
   await providersStorage.set(list =>
     list.map(p =>
-      p.id !== providerId || (p.baseUrl ?? '') !== (baseUrl ?? '')
+      signal.aborted ||
+      p.id !== provider.id ||
+      p.kind !== provider.kind ||
+      (p.baseUrl ?? '') !== (provider.baseUrl ?? '')
         ? p
         : {
             ...p,

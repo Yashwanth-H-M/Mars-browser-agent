@@ -44,7 +44,7 @@ export class Permissions {
     const entry = this.#rules[question.site];
     const rule = entry?.rule === 'allow' || entry?.rule === 'ask' ? entry.rule : undefined;
     const decision = decideWrite(mode, rule);
-    return { decision, by: rule ? 'site-rule' : 'auto', canRemember: rule !== 'ask' };
+    return { decision, canRemember: false };
   }
 
   /** "Allow on this site". */

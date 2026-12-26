@@ -74,7 +74,7 @@ export function retryAfterMs(error: unknown, now = Date.now()): number | undefin
     if (typeof (headers as Headers).get === 'function') return (headers as Headers).get(name);
     return Object.entries(headers).find(([k]) => k.toLowerCase() === name)?.[1];
   };
-  const ms = Number(get('retry-after-ms'));
+  const ms = Number(get('retry-after-ms') ?? NaN);
   if (Number.isFinite(ms) && ms >= 0) return ms;
   const value = get('retry-after');
   if (value) {

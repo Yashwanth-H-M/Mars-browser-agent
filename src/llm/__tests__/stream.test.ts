@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { APICallError } from 'ai';
 import { ScriptedModel } from '../scripted';
-import { backoffMs, DEFAULT_RETRY, extractToolCallsFromText, sanitizeWellFormed, streamTurn } from '../stream';
+import { backoffMs, DEFAULT_RETRY, sanitizeWellFormed, streamTurn } from '../stream';
 
 const tools = {
   click: { description: 'Click', parameters: { type: 'object', properties: { ref: { type: 'string' } } } },
@@ -146,7 +146,7 @@ describe('the limit per local server', () => {
       max = Math.max(max, inFlight);
       return { text: 'ok', delayMs: 30 };
     });
-    const chat = scripted.chat({ kind: 'ollama', baseUrl: 'http://box:11434', maxConcurrent: 1 });
+    const chat = scripted.chat({ kind: 'ollama', baseUrl: 'http://localhost:11434', maxConcurrent: 1 });
     const runs = await Promise.all(
       [1, 2, 3].map(async () => {
         const r = await streamTurn({ chat, system: '', messages: [{ role: 'user', content: 'x' }] });
@@ -158,90 +158,17 @@ describe('the limit per local server', () => {
     expect(max).toBe(1);
   });
 
-  it('extracts function call text emitted by local models like qwen2.5-coder', () => {
-    const testTools = {
-      navigate: { description: 'Navigate', parameters: {} },
-      click: { description: 'Click', parameters: {} },
-      ask_user: { description: 'Ask', parameters: {} },
-      done: { description: 'Done', parameters: {} },
-    };
-
-    // User's exact screenshot case:
-    const res1 = extractToolCallsFromText('navigate({action: "goto", url: "https://www.youtube.com"})', testTools);
-    expect(res1).toHaveLength(1);
-    expect(res1[0].toolName).toBe('navigate');
-    expect(res1[0].input).toEqual({ action: 'goto', url: 'https://www.youtube.com' });
-
-    // Shorthand click ref
-    const res2 = extractToolCallsFromText('click({ref: "e1"})', testTools);
-    expect(res2).toHaveLength(1);
-    expect(res2[0].toolName).toBe('click');
-    expect(res2[0].input).toEqual({ target: { ref: 'e1' } });
-
-    // In markdown code block
-    const res3 = extractToolCallsFromText('```javascript\nnavigate({url: "https://youtube.com"})\n```', testTools);
-    expect(res3).toHaveLength(1);
-    expect(res3[0].toolName).toBe('navigate');
-    expect(res3[0].input).toEqual({ url: 'https://youtube.com' });
-
-    // String URL navigate
-    const res4 = extractToolCallsFromText('navigate("https://www.youtube.com")', testTools);
-    expect(res4).toHaveLength(1);
-    expect(res4[0].toolName).toBe('navigate');
-    expect(res4[0].input).toEqual({ url: 'https://www.youtube.com' });
-
-    // Bare snapshot as emitted by qwen2.5-coder in latest screenshot
-    const res5 = extractToolCallsFromText('snapshot', {
-      ...testTools,
-      snapshot: { description: 'snap', parameters: {} },
+  it('keeps an ordinary link as text with tools enabled', async () => {
+    const { ScriptedModel } = await import('../scripted');
+    const text = 'Look at [example](https://example.invalid/)';
+    const result = await streamTurn({
+      chat: new ScriptedModel([{ text }]).chat(),
+      system: 'Briefly answer',
+      messages: [{ role: 'user', content: 'Reference?' }],
+      tools: { navigate: { description: 'Open', parameters: { type: 'object' } } },
     });
-    expect(res5).toHaveLength(1);
-    expect(res5[0].toolName).toBe('snapshot');
-    expect(res5[0].input).toEqual({});
-
-    // Bare snapshot with backticks
-    const res6 = extractToolCallsFromText('`snapshot`', {
-      ...testTools,
-      snapshot: { description: 'snap', parameters: {} },
-    });
-    expect(res6).toHaveLength(1);
-    expect(res6[0].toolName).toBe('snapshot');
-
-    // Shorthand click [e12]
-    const res7 = extractToolCallsFromText('click [e12]', testTools);
-    expect(res7).toHaveLength(1);
-    expect(res7[0].toolName).toBe('click');
-    expect(res7[0].input).toEqual({ target: { ref: 'e12' } });
-
-    // Pattern from qwen2.5-vl with browser-state quotes and repetitive unicode junk
-    const res8 = extractToolCallsFromText(
-      'open youtube and play a best song Extracted task from user message. time: 2026-10-30 13:54 · mode: navigate active tab: [201789907] «https://www.youtube.com/?hl=en&gl=US&q=%E3%80%B5%E3%80%A4%E3%80%B6%E3%80%A9%E3%80%B6%E3%80%A9%E3%80%B2%E3%80%A9»',
-      testTools,
-    );
-    expect(res8).toHaveLength(1);
-    expect(res8[0].toolName).toBe('navigate');
-    expect(res8[0].input).toEqual({ url: 'https://www.youtube.com/' });
-
-    // Natural open URL
-    const res9 = extractToolCallsFromText('open https://www.youtube.com', testTools);
-    expect(res9).toHaveLength(1);
-    expect(res9[0].toolName).toBe('navigate');
-    expect(res9[0].input).toEqual({ url: 'https://www.youtube.com' });
-
-    // Navigate to URL
-    const res10 = extractToolCallsFromText('navigate to https://www.youtube.com', testTools);
-    expect(res10).toHaveLength(1);
-    expect(res10[0].toolName).toBe('navigate');
-    expect(res10[0].input).toEqual({ url: 'https://www.youtube.com' });
-
-    // Thoughts stripped before tool call
-    const res11 = extractToolCallsFromText(
-      '<think>I will navigate now.</think> navigate({ url: "https://www.youtube.com" })',
-      testTools,
-    );
-    expect(res11).toHaveLength(1);
-    expect(res11[0].toolName).toBe('navigate');
-    expect(res11[0].input).toEqual({ url: 'https://www.youtube.com' });
+    expect(result.text).toBe(text);
+    expect(result.toolCalls).toEqual([]);
   });
 });
 

@@ -478,7 +478,7 @@ export function Composer({
         />
       ) : null}
       {slash ? <Launcher items={items} selected={Math.min(selected, items.length - 1)} onPick={pick} /> : null}
-      <div className="relative flex flex-col rounded-2xl border border-nb-border bg-nb-bg shadow-soft transition-colors focus-within:border-nb-accent/60 focus-within:ring-2 focus-within:ring-nb-accent/20">
+      <div className="mars-composer relative flex flex-col rounded-2xl border border-nb-border bg-nb-bg shadow-soft transition-colors focus-within:border-nb-accent/60 focus-within:ring-2 focus-within:ring-nb-accent/20">
         <textarea
           ref={input}
           id="nb-composer-input"
@@ -491,7 +491,7 @@ export function Composer({
             slash && items.length ? `nb-launcher-${Math.min(selected, items.length - 1)}` : undefined
           }
           aria-label={t('composer.placeholder')}
-          placeholder={t('composer.placeholder')}
+          placeholder={active ? 'Steer this task…' : 'Describe a task…'}
           disabled={noModel}
           className="max-h-[min(50vh,400px)] min-h-20 w-full resize-none bg-transparent px-3.5 pb-1 pt-3 text-[14px] leading-relaxed placeholder:text-nb-muted/70 focus:outline-none disabled:cursor-not-allowed"
           onChange={e => {
@@ -542,7 +542,7 @@ export function Composer({
             }
           }}
         />
-        <div className="flex items-center gap-1.5 px-2 pb-2 max-[279px]:gap-1">
+        <div className="compose-tools flex items-center gap-1.5 px-2 pb-2 max-[279px]:gap-1">
           {onAttach ? (
             <>
               <div ref={menuRef} className="relative shrink-0">
@@ -666,7 +666,7 @@ export function Composer({
           ) : (
             <button
               type="button"
-              disabled={(!text.trim() && !files.length && !quotes.length) || !model}
+              disabled={noModel || (!text.trim() && !files.length && !quotes.length) || !model}
               aria-label={t('composer.send')}
               title={t('composer.send')}
               className="flex size-7 shrink-0 items-center justify-center rounded-full bg-nb-accent text-white shadow-sm transition-all hover:scale-105 hover:bg-nb-accent-strong active:scale-95 disabled:opacity-30 disabled:shadow-none disabled:hover:scale-100 disabled:hover:bg-nb-accent"

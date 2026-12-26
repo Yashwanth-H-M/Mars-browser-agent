@@ -27,11 +27,13 @@ export default defineConfig({
     minimum_chrome_version: '125',
     host_permissions: ['<all_urls>'],
     ...permissionLists(productPermissions ? 'product' : 'autorun'),
-    action: { default_icon: 'icon-32.png', default_title: '__MSG_actionTitle__' },
-    icons: { 128: 'icon-128.png' },
+    action: {
+      default_icon: { 16: 'icon-16.png', 24: 'icon-24.png', 32: 'icon-32.png', 48: 'icon-48.png', 128: 'icon-128.png' },
+      default_title: '__MSG_actionTitle__',
+    },
+    icons: { 16: 'icon-16.png', 24: 'icon-24.png', 32: 'icon-32.png', 48: 'icon-48.png', 128: 'icon-128.png' },
     commands: {
       'open-panel': { suggested_key: { default: 'Alt+Shift+N' }, description: '__MSG_commandOpenPanel__' },
-      'open-test-panel': { description: 'Open the browser control test panel (developers)' },
     },
   },
   // `pnpm zip` packs dist/ into dist-zip/, outside the folder Chrome loads.

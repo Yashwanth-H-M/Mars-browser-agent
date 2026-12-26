@@ -128,7 +128,7 @@ describe('readModelInfo', () => {
       data: [{ id: 'other' }, { id: 'kimi-k3', context_length: 1_048_576, supports_reasoning: true }],
     });
     const facts = await readModelInfo(
-      { kind: 'openai-compatible', modelName: 'kimi-k3', apiKey: 'k', baseUrl: 'https://api.moonshot.ai/v1' },
+      { kind: 'openai-compatible', modelName: 'kimi-k3', apiKey: '', baseUrl: 'https://api.moonshot.ai/v1' },
       fetch,
     );
     expect(facts).toEqual({ contextWindow: 1_048_576, reasons: true });

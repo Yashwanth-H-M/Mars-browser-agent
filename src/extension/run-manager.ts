@@ -753,6 +753,7 @@ export class RunManager {
       // The old conversations go first: with them still there and the upgrade record gone, a worker start in between
       // would run the move again.
       await deleteOldChats();
+      await chrome.storage.session.remove('nb.keys');
       await chrome.storage.local.remove([
         'nb.settings',
         'nb.providers',
@@ -1027,7 +1028,7 @@ export class RunManager {
     const content = String(args.content);
     let saveAs = false;
     const canSave = () => chrome.permissions.contains({ permissions: ['downloads'] }).catch(() => false);
-    if ((this.#modes.get(conversationId) ?? 'ask') === 'ask' || !(await canSave())) {
+    {
       const answer = await this.broker.open<'save' | 'save-as' | 'discard'>(
         conversationId,
         'save-file',
@@ -1050,6 +1051,7 @@ export class RunManager {
         isError: true,
       };
     }
+    if (signal.aborted) return { text: 'Cancelled before saving.', isError: true };
     const saved = await saveText({ filename: check.filename, content, mimeType: check.mimeType }, saveAs).catch(
       (error: Error) => ({ state: 'interrupted' as const, error: error.message, name: check.filename, downloadId: -1 }),
     );

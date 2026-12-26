@@ -3,14 +3,14 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
 import {
   capabilityOf,
+  keySlot,
   DEFAULT_SETTINGS,
-  DEFAULT_PROMPT_PRESETS,
   keysStorage,
   providersStorage,
   settingsStorage,
 } from '@src/store/settings';
-import type { ProviderConfig, Settings } from '@src/store/settings';
-import type { Entry, LivePair, ModelRef, PermissionMode } from '@src/store/types';
+import type { ProviderConfig } from '@src/store/settings';
+import type { LivePair, ModelRef, PermissionMode } from '@src/store/types';
 import { makePair } from '@src/llm/profiles';
 import type { ReasoningEffort } from '@src/llm/catalogue';
 import { useStorage } from '@src/ui/hooks';
@@ -22,14 +22,14 @@ import type { LauncherItem, ModelChoice, PendingFile } from './Composer';
 import { attachmentKind, MAX_FILE, MAX_FILES } from '@src/store/attachments';
 import { voiceLanguage, voiceSetup } from '@src/ui/voice';
 import { transcribeAudio } from '@src/llm/transcribe';
-import { activeBranch, newId, putBlob } from '@src/store/conversations';
+import { newId, putBlob } from '@src/store/conversations';
 import { INITIAL, isActive, reduce } from './state';
 import { Transcript } from './Transcript';
 import { HistoryDrawer } from './History';
 import { Cards, containsCardNumber } from './Cards';
 import { NoticeCard } from './NoticeCard';
 import { WhatsNewCard, useWhatsNew } from './WhatsNewCard';
-import { RatingCard, ratingMovedOn, useRatingCard } from './RatingCard';
+
 import { TabBar } from './TabBar';
 import { QueueList, RunBar } from './RunControls';
 import type { MessageKey } from '@src/ui/i18n';
@@ -39,19 +39,18 @@ import { installTestHook } from './test-hook';
 import type { SavedShortcut } from '@src/store/shortcuts';
 import { useShortcuts } from '@src/ui/shortcuts';
 import { AutoNotice } from '@src/ui/auto-notice';
-import { ChevronIcon, FileIcon, HistoryIcon, LogoMark, NewChatIcon, PromptIcon, SettingsIcon } from '@src/ui/icons';
-import { websiteUrl } from '@src/ui/links';
+import { ChevronIcon, FileIcon, HistoryIcon, NewChatIcon, PromptIcon, SettingsIcon } from '@src/ui/icons';
+
 import { PromptDashboard } from './PromptDashboard';
 
 const NO_PROVIDERS: ProviderConfig[] = [];
 const NO_KEYS: Record<string, string> = {};
 
-/** The starters a new conversation offers when no shortcut is pinned: a short label and the text it sends. */
 const STARTERS = [
-  { label: 'panel.starter.star', text: 'panel.starter.starText' },
-  { label: 'panel.starter.summarize', text: 'panel.starter.summarizeText' },
-  { label: 'panel.starter.news', text: 'panel.starter.newsText' },
-] as const;
+  { label: 'Summarize this page', text: 'Summarize this page and cite the key evidence.' },
+  { label: 'Compare sources', text: 'Compare the selected sources, cite differences and flag gaps.' },
+  { label: 'Research a topic', text: 'Find reliable sources and compare their conclusions about ' },
+];
 
 /**
  * Brings a conversation's own tab to the front with its panel open. `sidePanel.open` needs the user's gesture, so it is
@@ -73,423 +72,20 @@ function downloadText(filename: string, text: string): void {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-/** Formats the session's complete inch-to-inch activity, reasoning, prompts, and tool trace for Windows Notepad (.txt with CRLF). */
-async function generateDetailedNotepadLog(
-  state: typeof INITIAL,
-  branchEntries?: Entry[],
-  settings?: Settings,
-): Promise<string> {
-  const lines: string[] = [];
-  const divider = '='.repeat(70);
-  const subDivider = '-'.repeat(70);
-  const sectionDivider = '~'.repeat(70);
-
-  const activePreset =
-    settings?.customPrompts?.find(p => p.id === settings?.activePromptId) ||
-    DEFAULT_PROMPT_PRESETS.find(p => p.id === settings?.activePromptId) ||
-    DEFAULT_PROMPT_PRESETS[0];
-
-  lines.push(divider);
-  lines.push(' MARS FULLY AGENTIC BROWSER - DETAILED EXECUTION AUDIT & DEBUG LOG');
-  lines.push(` Export Date: ${new Date().toLocaleString()} (ISO: ${new Date().toISOString()})`);
-  lines.push(` Conversation ID: ${state.conversationId ?? 'Current Session'}`);
-  lines.push(` Status: ${state.status}`);
-  if (state.live?.model) {
-    lines.push(` Model: ${state.live.model.model} (Provider: ${state.live.model.providerId})`);
-    lines.push(` Reasoning Effort: ${state.live.reasoning ?? 'none'}`);
-  }
-  lines.push(` Active Preset: ${activePreset?.name || 'Default'} (${activePreset?.id || 'default'})`);
-  if (state.tabs && state.tabs.length > 0) {
-    lines.push(` Connected Tabs (${state.tabs.length}):`);
-    for (const t of state.tabs) {
-      lines.push(`   - Tab ${t.tabId}: "${t.title || 'Untitled'}" [${t.url || 'No URL'}]`);
-    }
-  }
-  lines.push(divider);
-  lines.push('');
-
-  // 1. System Prompt Section
-  lines.push('[ACTIVE SYSTEM PROMPT CONFIGURATION]');
-  lines.push(subDivider);
-  if (activePreset?.prompt) {
-    lines.push(activePreset.prompt.trim());
-  } else {
-    lines.push('(Default System Prompt)');
-  }
-  lines.push(subDivider);
-  lines.push('');
-
-  // 2. Execution Timeline:
-  lines.push('[DETAILED EXECUTION TIMELINE & INCH-TO-INCH TRACE]');
-  lines.push(sectionDivider);
-  lines.push('');
-
-  if (branchEntries && branchEntries.length > 0) {
-    let turnCount = 0;
-    for (const entry of branchEntries) {
-      const time = entry.at ? new Date(entry.at).toLocaleTimeString() : '';
-      const isoTime = entry.at || '';
-
-      if (entry.type === 'message') {
-        const { role, parts } = entry.message;
-
-        if (role === 'user') {
-          turnCount++;
-          lines.push(`[${time}] USER PROMPT (Turn ${turnCount}) [Entry ID: ${entry.id}] [${isoTime}]:`);
-
-          // User text
-          const userTexts = parts.filter(p => p.type === 'text' && !p.attached).map(p => (p as { text: string }).text);
-          if (userTexts.length) {
-            lines.push('User Message:');
-            lines.push(`  ${userTexts.join('\n  ')}`);
-          }
-
-          // Attached page outline at start of turn
-          const outlinePart = parts.find(p => p.type === 'text' && p.attached?.kind === 'outline');
-          if (outlinePart && outlinePart.type === 'text') {
-            lines.push('');
-            lines.push(
-              `Attached Page Observation (Initial Snapshot at Run Start) [${outlinePart.attached?.label || 'outline'}]:`,
-            );
-            lines.push('----------------------------------------------------------------------');
-            lines.push(outlinePart.text);
-            lines.push('----------------------------------------------------------------------');
-          }
-
-          // Attached files
-          const files = parts.filter(p => p.type === 'attachment');
-          if (files.length) {
-            lines.push(`Attached Files: ${files.map(f => (f as { name: string }).name).join(', ')}`);
-          }
-
-          // Selections
-          const quotes = parts.filter(p => p.type === 'selection');
-          if (quotes.length) {
-            for (const q of quotes) {
-              const sel = q as { text: string; url: string; title: string };
-              lines.push(`Selected Text from "${sel.title || sel.url}": "${sel.text}"`);
-            }
-          }
-
-          lines.push(subDivider);
-          lines.push('');
-        } else if (role === 'assistant') {
-          lines.push(`[${time}] MARS AGENT ACTIVITY (Turn ${turnCount} Reply) [Entry ID: ${entry.id}] [${isoTime}]:`);
-
-          // Metadata: Model, Tokens, Latency
-          if (entry.meta) {
-            const m = entry.meta;
-            lines.push(`Model: ${m.model?.model ?? 'default'} (Provider: ${m.model?.providerId ?? 'default'})`);
-            if (m.durationMs !== undefined) lines.push(`Inference Latency: ${m.durationMs} ms`);
-            if (m.usage) {
-              const tokIn = m.usage.input ?? 0;
-              const tokOut = m.usage.output ?? 0;
-              const tokReas = m.usage.reasoning ?? 0;
-              lines.push(
-                `Token Usage: Input: ${tokIn} | Output: ${tokOut} | Reasoning: ${tokReas} | Total: ${tokIn + tokOut} tokens`,
-              );
-            }
-            if (m.stopReason) lines.push(`Stop Reason: ${m.stopReason}`);
-            if (m.reasoning) lines.push(`Wire Effort: ${m.reasoning}`);
-          }
-
-          // Thinking / Reasoning
-          const reasoning = entry.meta?.reasoningText;
-          if (reasoning) {
-            lines.push('');
-            lines.push('MODEL REASONING / BRAIN TRACE (What it was thinking):');
-            lines.push('----------------------------------------------------------------------');
-            lines.push(reasoning);
-            lines.push('----------------------------------------------------------------------');
-          }
-
-          // Tool calls emitted by model
-          const toolCalls = parts.filter(p => p.type === 'tool-call');
-          if (toolCalls.length > 0) {
-            lines.push('');
-            lines.push(`Actions & Tool Calls Dispatched (${toolCalls.length}):`);
-            for (const tc of toolCalls) {
-              if (tc.type === 'tool-call') {
-                lines.push(`  Tool: ${tc.toolName} (Call ID: ${tc.toolCallId})`);
-                lines.push(`  Full Input Arguments:`);
-                lines.push(`    ${JSON.stringify(tc.input, null, 2).replace(/\n/g, '\n    ')}`);
-              }
-            }
-          }
-
-          // Conversational text
-          const textParts = parts.filter(p => p.type === 'text').map(p => (p as { text: string }).text);
-          if (textParts.length > 0 && textParts.join('').trim()) {
-            lines.push('');
-            lines.push('Agent Text Response:');
-            lines.push(`  ${textParts.join('\n  ')}`);
-          }
-
-          lines.push(subDivider);
-          lines.push('');
-        } else if (role === 'tool') {
-          lines.push(`[${time}] TOOL EXECUTION RECEIPT [Entry ID: ${entry.id}] [${isoTime}]:`);
-          for (const p of parts) {
-            if (p.type === 'tool-result') {
-              lines.push(`Tool: ${p.toolName} (Call ID: ${p.toolCallId})`);
-              lines.push(`Execution Status: ${p.isError ? '[FAILED]' : '[OK - SUCCESS]'}`);
-              lines.push('Observation Text Seen by Model:');
-              lines.push('  ' + p.text.replace(/\n/g, '\n  '));
-            }
-          }
-          if (entry.result) {
-            const res = entry.result as {
-              receipt?: {
-                action?: string;
-                target?: string;
-                mechanism?: string;
-                dispatched?: boolean | string;
-                reachedTarget?: boolean;
-                effect?: { verdict?: string; signals?: string[] };
-                navigation?: { kind?: string; url?: string };
-                postcondition?: { status?: string; detail?: string };
-                allowedBy?: string;
-              };
-              error?: { code?: string; message?: string; detail?: string };
-              page?: { title?: string; url?: string; rev?: number; changed?: string };
-              pending?: Array<{ kind?: string; detail?: string }>;
-            };
-            if (res.receipt) {
-              const r = res.receipt;
-              lines.push('');
-              lines.push('Execution Logic & Layer Receipt:');
-              lines.push(`  Action: ${r.action || 'unknown'}`);
-              if (r.target) lines.push(`  Resolved Target: ${r.target}`);
-              if (r.mechanism) lines.push(`  Dispatch Mechanism: ${r.mechanism}`);
-              lines.push(`  CDP Dispatched: ${r.dispatched}`);
-              if (r.reachedTarget !== undefined) lines.push(`  Reached Target Element: ${r.reachedTarget}`);
-              if (r.effect) {
-                lines.push(
-                  `  Page Effect Verdict: ${r.effect.verdict || 'none'} (Signals: ${r.effect.signals?.join(', ') || 'none'})`,
-                );
-              }
-              if (r.navigation) {
-                lines.push(`  Page Navigation Triggered: [${r.navigation.kind || 'navigation'}] ${r.navigation.url}`);
-              }
-              if (r.postcondition) {
-                lines.push(
-                  `  Post-Condition State: ${r.postcondition.status}${r.postcondition.detail ? ` (${r.postcondition.detail})` : ''}`,
-                );
-              }
-              if (r.allowedBy) {
-                lines.push(`  Permission Mode / Allowed By: ${r.allowedBy}`);
-              }
-            }
-            if (res.error) {
-              lines.push('');
-              lines.push(`Execution Error: [${res.error.code || 'ERROR'}] ${res.error.message || ''}`);
-              if (res.error.detail) lines.push(`  Error Detail: ${res.error.detail}`);
-            }
-            if (res.page) {
-              lines.push('');
-              lines.push(
-                `Page State After Action: "${res.page.title || ''}" [${res.page.url || ''}] (Rev: ${res.page.rev ?? 0}, Changed: ${res.page.changed || 'none'})`,
-              );
-            }
-            if (res.pending && res.pending.length > 0) {
-              lines.push('');
-              lines.push(
-                `Modals Opened by Action: ${res.pending.map(m => `[${m.kind || 'modal'}] ${m.detail || ''}`).join(', ')}`,
-              );
-            }
-            lines.push('');
-            lines.push('Structured Layer Result / Full Data (Raw JSON):');
-            lines.push(`  ${JSON.stringify(entry.result, null, 2).replace(/\n/g, '\n  ')}`);
-          }
-          lines.push(subDivider);
-          lines.push('');
-        }
-
-        // App-owned messages (headers & notices)
-        if (entry.appOwned) {
-          if (entry.appOwned.kind === 'header') {
-            lines.push(`[${time}] BROWSER STATE / PAGE HEADER [${isoTime}]:`);
-            for (const p of parts) {
-              if (p.type === 'text') lines.push('  ' + p.text.replace(/\n/g, '\n  '));
-            }
-            lines.push(subDivider);
-            lines.push('');
-          } else if (entry.appOwned.kind === 'notice') {
-            lines.push(`[${time}] SYSTEM NOTICE:`);
-            for (const p of parts) {
-              if (p.type === 'text') lines.push('  ' + p.text.replace(/\n/g, '\n  '));
-            }
-            lines.push(subDivider);
-            lines.push('');
-          }
-        }
-      } else if (entry.type === 'compaction') {
-        lines.push(`[${time}] CONTEXT COMPACTION EVENT:`);
-        lines.push(`Tokens: ${entry.tokensBefore} -> ${entry.tokensAfter}`);
-        if (entry.summary) lines.push(`Summary: ${entry.summary}`);
-        if (entry.ledger && entry.ledger.length > 0) {
-          lines.push('Action Ledger:');
-          for (const l of entry.ledger) {
-            lines.push(`  [Turn ${l.turn}] [${l.kind.toUpperCase()}] ${l.text}`);
-          }
-        }
-        lines.push(subDivider);
-        lines.push('');
-      } else if (entry.type === 'ui') {
-        lines.push(`[${time}] UI INTERACTION (${entry.kind}):`);
-        lines.push(`  ${JSON.stringify(entry.data, null, 2).replace(/\n/g, '\n  ')}`);
-        lines.push(subDivider);
-        lines.push('');
-      }
-    }
-
-    if (state.status === 'running') {
-      const runningTools = state.entries
-        .flatMap(e => (e.kind === 'assistant' ? e.tools : []))
-        .filter(t => t.status === 'running' || t.status === 'waiting');
-      if (runningTools.length > 0) {
-        lines.push('[CURRENT IN-FLIGHT TOOL EXECUTION]');
-        for (const t of runningTools) {
-          lines.push(`  [${t.status.toUpperCase()}] Tool: ${t.tool} (Call ID: ${t.toolCallId})`);
-          if (t.args) lines.push(`    Arguments: ${JSON.stringify(t.args, null, 2).replace(/\n/g, '\n    ')}`);
-          if (t.text) lines.push(`    Observation: ${t.text.replace(/\n/g, '\n    ')}`);
-        }
-        lines.push(subDivider);
-        lines.push('');
-      }
-    }
-  } else {
-    // Fallback to state.entries if branch is not yet populated
-    if (state.entries.length === 0) {
-      lines.push('No activity recorded yet in this session.');
-    }
-    for (const entry of state.entries) {
-      const time = entry.at ? new Date(entry.at).toLocaleTimeString() : '';
-      if (entry.kind === 'user') {
-        lines.push(`[${time}] USER PROMPT:`);
-        lines.push(`  ${entry.text.replace(/\n/g, '\n  ')}`);
-        lines.push(subDivider);
-        lines.push('');
-      } else if (entry.kind === 'assistant') {
-        lines.push(`[${time}] MARS AGENT ACTIVITY:`);
-        if (entry.model) {
-          lines.push(`Model: ${entry.model.model} (${entry.model.providerId})`);
-        }
-        if (entry.durationMs) {
-          lines.push(`Latency: ${entry.durationMs} ms`);
-        }
-        if (entry.usage) {
-          lines.push(
-            `Token Usage: Input: ${entry.usage.input} | Output: ${entry.usage.output} | Reasoning: ${entry.usage.reasoning ?? 0}`,
-          );
-        }
-        if (entry.reasoningText) {
-          lines.push('');
-          lines.push('MODEL REASONING / BRAIN TRACE (What it was thinking):');
-          lines.push('----------------------------------------------------------------------');
-          lines.push(entry.reasoningText);
-          lines.push('----------------------------------------------------------------------');
-        }
-        if (entry.tools && entry.tools.length > 0) {
-          lines.push('');
-          lines.push('Actions & Tool Calls:');
-          for (const tool of entry.tools) {
-            const status =
-              tool.status === 'done'
-                ? '[OK - SUCCESS]'
-                : tool.status === 'failed'
-                  ? '[FAILED]'
-                  : `[${tool.status.toUpperCase()}]`;
-            lines.push(`  ${status} Tool: ${tool.tool} (Call ID: ${tool.toolCallId})`);
-            if (tool.args) {
-              lines.push(`       Arguments: ${JSON.stringify(tool.args, null, 2).replace(/\n/g, '\n       ')}`);
-            }
-            if (tool.text) {
-              lines.push(`       Full Observation / Text:`);
-              lines.push(`         ${tool.text.replace(/\n/g, '\n         ')}`);
-            }
-            if (tool.result) {
-              const res = tool.result as {
-                receipt?: {
-                  action?: string;
-                  target?: string;
-                  mechanism?: string;
-                  dispatched?: boolean | string;
-                  reachedTarget?: boolean;
-                  effect?: { verdict?: string; signals?: string[] };
-                  navigation?: { kind?: string; url?: string };
-                  postcondition?: { status?: string; detail?: string };
-                  allowedBy?: string;
-                };
-                error?: { code?: string; message?: string; detail?: string };
-                page?: { title?: string; url?: string; rev?: number; changed?: string };
-              };
-              if (res.receipt) {
-                const r = res.receipt;
-                lines.push(`       Execution Logic & Layer Receipt:`);
-                lines.push(
-                  `         Action: ${r.action || 'unknown'} | Mechanism: ${r.mechanism || 'pointer'} | Dispatched: ${r.dispatched}`,
-                );
-                if (r.target) lines.push(`         Resolved Target: ${r.target}`);
-                if (r.reachedTarget !== undefined) lines.push(`         Reached Target Element: ${r.reachedTarget}`);
-                if (r.effect)
-                  lines.push(
-                    `         Page Effect: ${r.effect.verdict || 'none'} (Signals: ${r.effect.signals?.join(', ') || 'none'})`,
-                  );
-                if (r.navigation)
-                  lines.push(`         Page Navigation: [${r.navigation.kind || 'navigation'}] ${r.navigation.url}`);
-                if (r.allowedBy) lines.push(`         Allowed By: ${r.allowedBy}`);
-              }
-              if (res.error) {
-                lines.push(`       Execution Error: [${res.error.code || 'ERROR'}] ${res.error.message || ''}`);
-              }
-              if (res.page) {
-                lines.push(`       Page After Action: "${res.page.title || ''}" [${res.page.url || ''}]`);
-              }
-              lines.push(`       Structured Layer Result (Raw JSON):`);
-              lines.push(`         ${JSON.stringify(tool.result, null, 2).replace(/\n/g, '\n         ')}`);
-            }
-          }
-        }
-        if (entry.text) {
-          lines.push('');
-          lines.push('Agent Response:');
-          lines.push(`  ${entry.text.replace(/\n/g, '\n  ')}`);
-        }
-        lines.push(subDivider);
-        lines.push('');
-      } else if (entry.kind === 'notice') {
-        lines.push(`[${time}] SYSTEM NOTICE (${entry.tone}): ${entry.text}`);
-        lines.push(subDivider);
-        lines.push('');
-      }
-    }
-  }
-
-  lines.push(divider);
-  lines.push('[END OF DETAILED DEBUG LOG]');
-  return lines.join('\r\n');
+/** Local summary omits raw prompts, model reasoning, page text and tool arguments. */
+function saveSummary(state: typeof INITIAL) {
+  const counts = new Map<string, number>();
+  for (const entry of state.entries) counts.set(entry.kind, (counts.get(entry.kind) ?? 0) + 1);
+  downloadText(
+    'mars-task-summary.md',
+    [
+      '# Mars task summary',
+      'Status · ' + state.status,
+      'Tabs · ' + state.tabs.length,
+      ...Array.from(counts, ([k, n]) => k + ' · ' + n),
+    ].join('\n'),
+  );
 }
-
-async function downloadLogForNotepad(state: typeof INITIAL, settings?: Settings): Promise<void> {
-  let branch: Entry[] | undefined;
-  if (state.conversationId) {
-    try {
-      branch = await activeBranch(state.conversationId);
-    } catch {
-      branch = undefined;
-    }
-  }
-  const log = await generateDetailedNotepadLog(state, branch, settings);
-  const now = new Date();
-  const pad = (n: number) => String(n).padStart(2, '0');
-  const filename = `mars-log-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.txt`;
-  const url = URL.createObjectURL(new Blob([log], { type: 'text/plain;charset=utf-8' }));
-  const a = Object.assign(document.createElement('a'), { href: url, download: filename });
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 export function App() {
   useLanguage();
   const settings = useStorage(settingsStorage, DEFAULT_SETTINGS);
@@ -629,7 +225,7 @@ export function App() {
     () =>
       providers.flatMap(p =>
         p.models
-          .filter(m => !m.noToolCalling || p.kind === 'ollama' || p.kind === 'lmstudio')
+          .filter(m => !m.noToolCalling)
           .map(m => {
             const ref = { providerId: p.id, model: m.name };
             return { ref, label: `${m.name} · ${p.name}`, name: m.name, capability: capabilityOf(providers, ref) };
@@ -653,6 +249,9 @@ export function App() {
     else if (!draftPair && made && settingsRead && providersRead) setDraftPair(made);
   }, [state.conversationId, draftPair, made, settingsRead, providersRead]);
   const model = pickModel(models, pair?.model, settings.defaultModel);
+  const selected = providers.find(p => p.id === model?.providerId);
+  const missingKey =
+    selected && ['openai', 'anthropic', 'openrouter', 'gemini'].includes(selected.kind) && !apiKeys[keySlot(selected)];
   const reasoning: ReasoningEffort = pair?.reasoning ?? 'none';
   /** A model or effort chosen in the picker: the conversation's, or the draft's; the latest is the default too. */
   const choose = (next: LivePair) => {
@@ -664,10 +263,7 @@ export function App() {
     void settingsStorage.set(s => ({ ...s, defaultModel: next.model, reasoning: next.reasoning }));
   };
   const active = isActive(state.status);
-  const ratingCard = useRatingCard(state.conversationId, state.startedAt, active, !!whatsNew);
-  /** Sends a command the user gave that starts a run; with the rating card showing, it is their Maybe later. */
   const startRun = (command: PanelCommand) => {
-    if (ratingCard) ratingMovedOn();
     client?.send(command);
   };
   const history = state.entries.filter(e => e.kind === 'user').map(e => (e as { text: string }).text);
@@ -789,51 +385,60 @@ export function App() {
     else sendMessage(`/${item.command}`);
   };
 
+  const [site, setSite] = useState('');
+  useEffect(() => {
+    if (!client) return;
+    let alive = true,
+      revision = 0;
+    const read = async (id: number) => {
+      if (id !== client.tabId) return;
+      const tag = ++revision;
+      const tab = await chrome.tabs.get(id).catch(() => null);
+      if (!alive || revision !== tag) return;
+      try {
+        const u = new URL(tab?.url ?? '');
+        setSite(['https:', 'http:'].includes(u.protocol) ? u.hostname : '');
+      } catch {
+        setSite('');
+      }
+    };
+    void read(client.tabId);
+    chrome.tabs.onUpdated.addListener(read);
+    return () => {
+      alive = false;
+      chrome.tabs.onUpdated.removeListener(read);
+    };
+  }, [client]);
   if (failure) return <p className="p-4 text-sm text-red-700 dark:text-red-300">{failure}</p>;
   // The quick start above the composer: at most three pinned shortcuts, or the fixed starters.
   const pinned = shortcuts.filter(s => s.pinned).slice(0, 3);
   const starters = pinned.length
     ? pinned.map(s => ({ key: s.id, label: s.description || `/${s.name}`, title: s.text, run: () => runShortcut(s) }))
-    : STARTERS.map(s => ({ key: s.label, label: t(s.label), title: t(s.text), run: () => sendMessage(t(s.text)) }));
+    : STARTERS.map(s => ({
+        key: s.label,
+        label: s.label,
+        title: s.text,
+        run: () => {
+          setDraft(s.text);
+          requestAnimationFrame(() => document.getElementById('nb-composer-input')?.focus());
+        },
+      }));
   const empty = !state.entries.length && !state.streaming;
 
   return (
-    <div className={`flex h-full flex-col${empty && state.loaded ? ' nb-start' : ''}`}>
-      {/* The header has no field of its own, so it is part of the panel; a line under it only above a conversation. */}
-      <header
-        className={`flex items-center gap-1.5 border-b px-3 py-2 transition-colors ${empty && state.loaded ? 'border-transparent' : 'border-nb-border/40 bg-nb-bg/40 backdrop-blur-sm'}`}>
-        {/* The mark opens the website in a new tab. */}
-        <div className="flex items-center gap-2">
-          <a
-            href={websiteUrl('/', 'side-panel')}
-            target="_blank"
-            rel="noreferrer"
-            title={t('panel.website')}
-            aria-label={t('panel.website')}
-            className="flex items-center gap-1.5 rounded-lg p-0.5 transition-opacity hover:opacity-85 focus-visible:outline focus-visible:outline-2 focus-visible:outline-nb-accent">
-            <LogoMark size={22} />
-            <span className="text-xs font-semibold tracking-tight text-nb-fg">Mars</span>
-          </a>
-          <button
-            type="button"
-            onClick={() => setPromptDashboardOpen(true)}
-            title={`Active System Prompt: ${activePromptName} (Click to switch)`}
-            className="flex items-center gap-1.5 rounded-full border border-nb-border/60 bg-nb-surface/60 px-2.5 py-1 text-xs font-medium text-nb-muted transition-all hover:border-nb-accent/60 hover:bg-nb-surface hover:text-nb-fg">
-            <PromptIcon size={12} className="text-nb-accent" />
-            <span className="max-w-28 truncate">{activePromptName}</span>
-            <ChevronIcon size={10} className="text-nb-muted" />
-          </button>
+    <div className="workshop flex h-full flex-col">
+      <header className="work-head">
+        <div className="mars-brand">
+          <img src="/mars.svg" alt="" width="26" />
+          Mars
         </div>
-        {/* The title is for screen readers only; the header shows the mark and buttons. */}
         <h1 className="sr-only">{conversation?.title || t('panel.newChat')}</h1>
-        <span className="flex-1" />
-        <div className="flex items-center gap-0.5 rounded-xl border border-nb-border/50 bg-nb-surface/40 p-0.5 shadow-sm">
-          <IconButton
-            label="Save log for Notepad"
-            title="Save log file (.txt for Notepad)"
-            onClick={() => void downloadLogForNotepad(state, settings)}>
-            <FileIcon size={15} />
-          </IconButton>
+        <div className="work-actions">
+          {!empty && (
+            <IconButton label="Save task summary" onClick={() => saveSummary(state)}>
+              <FileIcon size={16} />
+            </IconButton>
+          )}
           <IconButton label={t('panel.newChat')} onClick={() => newChat(confirmNewChat)}>
             <NewChatIcon size={15} />
           </IconButton>
@@ -850,6 +455,27 @@ export function App() {
           </IconButton>
         </div>
       </header>
+      <div className="scope-line">
+        <span className="scope-title">
+          <span className="scope-dot" data-ready={!!site} />
+          {site || 'No web page selected'}
+        </span>
+        <button
+          className="persona"
+          aria-label={'System prompt · ' + activePromptName}
+          onClick={() => setPromptDashboardOpen(true)}>
+          <PromptIcon size={14} />
+          <span>{activePromptName}</span>
+          <ChevronIcon size={12} />
+        </button>
+      </div>
+      {active && (
+        <div className="run-strip" role="status">
+          <span className="pulse" />
+          {state.status === 'awaiting_user' ? 'Waiting for your input' : 'Working'}
+          <span>{mode === 'auto' ? 'Turbo' : 'Agent'} · Esc to stop</span>
+        </div>
+      )}
       {confirmNewChat ? (
         <div className="flex items-center gap-2 border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-100">
           <span className="flex-1">{t('panel.newChatRunning')}</span>
@@ -883,52 +509,72 @@ export function App() {
           }
         />
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col justify-between overflow-y-auto px-4 py-6">
-          <div className="flex flex-1 flex-col items-center justify-center text-center">
-            {state.loaded ? (
-              <div className="group relative mb-4 flex items-center justify-center">
-                <div className="absolute -inset-1.5 rounded-2xl bg-gradient-to-r from-orange-500/20 via-amber-500/20 to-orange-500/10 blur-lg transition duration-500 group-hover:from-orange-500/30 group-hover:to-amber-500/30" />
-                <div className="relative flex size-14 items-center justify-center rounded-2xl border border-nb-border/60 bg-nb-surface/80 p-2.5 shadow-sm backdrop-blur-sm">
-                  <LogoMark size={34} />
-                </div>
+        <div className="mars-main">
+          {state.loaded && providersRead ? (
+            <div className="mars-home">
+              <div className="orbit-print" aria-hidden="true">
+                <i />
               </div>
-            ) : null}
-            {state.loaded ? (
-              <>
-                <h2 className="text-xl font-medium tracking-tight text-nb-fg">{t('panel.empty')}</h2>
-                <p className="mt-1 text-xs text-nb-muted">Ready to browse, research, or code on this tab</p>
-              </>
-            ) : (
-              <p className="text-sm text-nb-muted">{t('panel.loading')}</p>
-            )}
-          </div>
-          {/* With no model, the no-model card above the composer takes the quick start's place. */}
-          {/* The quick start stays hidden while the What's new card shows. */}
-          {state.loaded && models.length && !whatsNew ? (
-            <div className="w-full pb-2">
-              <p className="mb-2 px-1 text-[11px] font-medium uppercase tracking-wider text-nb-muted/70">
-                {t('panel.starters')}
+              <h2>{!model ? 'Connect a model' : missingKey ? 'Reconnect your key' : 'What’s the goal?'}</h2>
+              <p>
+                {!model
+                  ? 'Choose a cloud API or local model.'
+                  : missingKey
+                    ? 'Session keys expire when the browser closes.'
+                    : 'Work across tabs. Steer the task or stop at any time.'}
               </p>
-              <ul className="flex flex-col gap-2" aria-label={t('panel.starters')}>
-                {starters.map(s => (
-                  <li key={s.key}>
-                    <button
-                      type="button"
-                      title={s.title}
-                      disabled={!model}
-                      className="group flex w-full items-center justify-between rounded-xl border border-nb-border/50 bg-nb-surface/30 px-3.5 py-2.5 text-left text-[13px] text-nb-fg shadow-sm transition-all duration-150 hover:border-nb-border hover:bg-nb-surface/80 hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-nb-accent disabled:opacity-40"
-                      onClick={s.run}>
-                      <span className="truncate pr-2 font-normal text-nb-fg group-hover:text-nb-fg">{s.label}</span>
-                      <ChevronIcon
-                        size={14}
-                        className="text-nb-muted/60 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-nb-fg"
-                      />
+              {!model || missingKey ? (
+                <button
+                  className="connect-link"
+                  onClick={() =>
+                    void chrome.tabs.create({
+                      url: chrome.runtime.getURL(!model ? '/welcome.html' : '/options.html#providers'),
+                    })
+                  }>
+                  {!model ? 'Open setup' : 'Add a session key'} →
+                </button>
+              ) : null}
+              {model && !missingKey && !whatsNew ? (
+                <div className="starter-list">
+                  <h3 className="mars-caption-label">{pinned.length ? 'Pinned shortcuts' : 'Try a task'}</h3>
+                  {starters.map((s, i) => (
+                    <button type="button" key={s.key} title={s.title} onClick={s.run}>
+                      <span aria-hidden="true">
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 20 20"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.7"
+                          strokeLinecap="round"
+                          strokeLinejoin="round">
+                          <path
+                            d={
+                              pinned.length
+                                ? 'M8 3h7l-1 5 2 3H6l2-3zM11 11v6'
+                                : [
+                                    'M3 5h14M3 10h14M3 15h9',
+                                    'M3 6h14l-3-3M17 14H3l3 3',
+                                    'M14 14l4 4M15 9a6 6 0 1 1-12 0 6 6 0 1 1 12 0',
+                                  ][i]
+                            }
+                          />
+                        </svg>
+                      </span>
+                      <b>{s.label}</b>
+                      <span aria-hidden="true">{pinned.length ? '↗' : '↖'}</span>
                     </button>
-                  </li>
-                ))}
-              </ul>
+                  ))}
+                </div>
+              ) : null}
             </div>
-          ) : null}
+          ) : (
+            <p role="status" className="loading-panel">
+              <span className="pulse" />
+              {t('panel.loading')}
+            </p>
+          )}
         </div>
       )}
       <HistoryDrawer
@@ -990,20 +636,19 @@ export function App() {
         mode={mode}
         model={model}
         models={models}
-        noModel={providersRead && !models.length}
+        noModel={!active && providersRead && (!models.length || !!missingKey)}
         history={history}
         notice={
           <>
-            {/* The What's new card comes first; the notices below still show under it. The rating card waits for it (useRatingCard). */}
             {whatsNew ? <WhatsNewCard release={whatsNew} /> : null}
-            {ratingCard ? <RatingCard /> : null}
+
             {attachError ? (
               <p className="text-xs text-amber-700 dark:text-amber-300" role="alert">
                 {attachError}
               </p>
             ) : autoNotice ? (
               <AutoNotice onDone={() => setAutoNotice(false)} />
-            ) : providersRead && !models.length ? (
+            ) : !empty && providersRead && (!models.length || missingKey) ? (
               <NoticeCard
                 title={t('composer.needModelTitle')}
                 action={{

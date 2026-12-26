@@ -175,7 +175,7 @@ const SEEDED: Array<{ title: string; content: string }> = [
   {
     title: '🌟 Star us on GitHub!',
     content:
-      "Open the Mars repository at https://github.com/Yashwanth-H-M/Mars-Fully-Agentic-Browser and check if you've already starred it. If not, please support us by giving us a star!",
+      "Open the Mars repository at https://github.com/Yashwanth-H-M/Mars-browser-agent and check if you've already starred it. If not, please support us by giving us a star!",
   },
 ];
 
@@ -311,12 +311,12 @@ async function moveSettings(stored: Record<string, unknown>, favorites: number):
   const moved = moveProviders(stored['llm-api-keys']);
   const added = moved.providers.filter(p => !existing.some(e => e.id === p.id));
   const def = moveDefaultModel(stored['agent-models'], added);
-  const keys = Object.fromEntries(Object.entries(moved.keys).filter(([id]) => added.some(p => p.id === id)));
+
   const sites = moveBlockedSites(stored['firewall-settings'], at);
 
   const items: Record<string, unknown> = {
     'nb.providers': [...existing, ...added],
-    'nb.keys': { ...keys, ...((now['nb.keys'] as Record<string, string> | undefined) ?? {}) },
+
     'nb.siteRules': { ...sites.rules, ...((now['nb.siteRules'] as Record<string, SiteRuleEntry> | undefined) ?? {}) },
   };
   const settings = mergeSettings(now['nb.settings']);

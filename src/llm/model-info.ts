@@ -1,3 +1,4 @@
+import { providerFetch } from './destination';
 // What a vendor's model API says about a model: read when the model is tested, before any probe, at no cost in tokens.
 // One parser reads the fields any of the APIs return; a field the API does not state is left out, for the next source
 // to say.
@@ -86,10 +87,13 @@ export function factsFrom(record: Json): ApiFacts {
 export async function readModelInfo(
   spec: Pick<ModelSpec, 'kind' | 'modelName' | 'apiKey' | 'baseUrl'>,
   fetchFn: typeof fetch = fetch,
+  signal: AbortSignal = AbortSignal.timeout(5000),
 ): Promise<ApiFacts | null> {
+  // Never forward an existing credential to an editable compatibility URL.
+  if (spec.kind === 'openai-compatible' && spec.apiKey) return null;
   const get = async (url: string, init?: RequestInit): Promise<Json | null> => {
     try {
-      const response = await fetchFn(url, init);
+      const response = await providerFetch(spec, fetchFn)(url, { ...init, signal });
       return response.ok ? ((await response.json()) as Json) : null;
     } catch {
       return null;

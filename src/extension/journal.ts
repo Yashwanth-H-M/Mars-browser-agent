@@ -70,7 +70,8 @@ export class Journal {
   /** The events after `sinceSeq`, or null when the window no longer reaches back that far. */
   since(conversationId: string, sinceSeq: number): PanelEvent[] | null {
     const journal = this.#journal(conversationId);
-    if (sinceSeq >= journal.seq) return [];
+    if (sinceSeq > journal.seq) return null;
+    if (sinceSeq === journal.seq) return [];
     const first = journal.events[0]?.seq;
     if (first === undefined || first > sinceSeq + 1) return null;
     return journal.events.filter(e => e.seq > sinceSeq);

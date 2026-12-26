@@ -453,3 +453,33 @@ describe('a page prompt dialog left open by a call', () => {
     expect(layer.calls.some(x => x.tool === 'handle_dialog')).toBe(false);
   });
 });
+it('coalesces repeated snapshot reads while keeping both receipts', async () => {
+  const { loop, layer, c } = await setup([
+    { toolCalls: [call('snapshot', {}, 'a'), call('snapshot', {}, 'b')] },
+    done(),
+  ]);
+  const end = await loop.run();
+  const output = await results(c.id);
+  console.log('Duplicate read fixture', layer.started.join(','), Object.keys(output), end.outcome);
+  expect(end.outcome).toBe('success');
+  expect(output.a).toBeTruthy();
+  expect(output.b).toBe(output.a);
+  expect(layer.started).toEqual(['snapshot']);
+});
+it('replans from a fresh snapshot after a stale read and never fires its queued write', async () => {
+  const layer = new FakeLayer({
+    snapshot: (_a, i) => (i === 0 ? failed('NOT_VISIBLE') : ok('Verified public record')),
+  });
+  const { loop } = await setup(
+    [
+      { toolCalls: [call('snapshot', {}, 'a'), call('click', { target: { ref: 'a1' } }, 'b')] },
+      { toolCalls: [call('snapshot', {}, 'c')] },
+      done(),
+    ],
+    layer,
+  );
+  const end = await loop.run();
+  console.log('Recovery fixture', layer.started.join(','), end.outcome);
+  expect(end.outcome).toBe('success');
+  expect(layer.started).toEqual(['snapshot', 'snapshot']);
+});

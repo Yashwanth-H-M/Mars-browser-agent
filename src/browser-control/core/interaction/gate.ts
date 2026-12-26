@@ -322,7 +322,7 @@ export async function confirmGate(ctx: ToolContext, input: GateInput): Promise<G
     );
   // The approval was for this site: the tab must still be on it.
   const now = siteOf((await ctx.controller.host.tabs.get(ctx.tab().tabId))?.url ?? '');
-  if (now !== site) {
+  if (now !== site || (await ctx.controller.host.tabs.get(ctx.tab().tabId))?.url !== tabUrl) {
     throw new LayerError(
       'TARGET_CHANGED',
       `The tab left ${quote(site)} while the user decided (it is on ${quote(now)} now). Nothing was dispatched.`,

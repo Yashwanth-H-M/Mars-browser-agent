@@ -100,294 +100,6 @@ export function toToolSet(tools: Record<string, ToolDefinition>): ToolSet {
   );
 }
 
-export function normalizeToolInput(toolName: string, raw: unknown): Record<string, unknown> {
-  const input =
-    typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? { ...(raw as Record<string, unknown>) } : {};
-  if (typeof raw === 'string') {
-    if (toolName === 'navigate') return { url: raw };
-    if (toolName === 'click' || toolName === 'read' || toolName === 'hover') return { target: { ref: raw } };
-    if (toolName === 'ask_user') return { question: raw };
-    if (toolName === 'done') return { outcome: 'success', summary: raw };
-    return { value: raw };
-  }
-  if (toolName === 'click' || toolName === 'hover' || toolName === 'read' || toolName === 'set') {
-    if (input.ref && !input.target) {
-      input.target = { ref: String(input.ref) };
-      delete input.ref;
-    } else if (typeof input.target === 'string') {
-      input.target = { ref: input.target };
-    }
-  }
-  if (toolName === 'done') {
-    if (!input.outcome) input.outcome = 'success';
-    if (!input.summary && input.text) {
-      input.summary = input.text;
-      delete input.text;
-    }
-  }
-  if (toolName === 'ask_user') {
-    if (!input.question && input.text) {
-      input.question = input.text;
-      delete input.text;
-    }
-  }
-  return input;
-}
-
-export function parseRelaxedJson(raw: string): unknown {
-  let s = raw.trim();
-  if (s.startsWith('(') && s.endsWith(')')) s = s.slice(1, -1).trim();
-  if (!s) return {};
-
-  try {
-    return JSON.parse(s);
-  } catch {
-    // try relaxed parsing
-  }
-
-  if ((s.startsWith('{') && s.endsWith('}')) || (s.startsWith('[') && s.endsWith(']'))) {
-    try {
-      const relaxed = s
-        .replace(/([{,]\s*)([a-zA-Z_$][a-zA-Z0-9_$-]*)\s*:/g, '$1"$2":')
-        .replace(/'([^'\\]*(?:\\.[^'\\]*)*)'/g, '"$1"')
-        .replace(/,\s*([}\]])/g, '$1')
-        .replace(/\bTrue\b/g, 'true')
-        .replace(/\bFalse\b/g, 'false')
-        .replace(/\bNone\b/g, 'null');
-      return JSON.parse(relaxed);
-    } catch {
-      // try assignment syntax
-    }
-  }
-
-  if (/^[a-zA-Z_$][a-zA-Z0-9_$-]*\s*=/.test(s)) {
-    try {
-      const wrapped = '{' + s.replace(/([a-zA-Z_$][a-zA-Z0-9_$-]*)\s*=/g, '"$1":') + '}';
-      const relaxed = wrapped
-        .replace(/'([^'\\]*(?:\\.[^'\\]*)*)'/g, '"$1"')
-        .replace(/,\s*([}\]])/g, '$1')
-        .replace(/\bTrue\b/g, 'true')
-        .replace(/\bFalse\b/g, 'false')
-        .replace(/\bNone\b/g, 'null');
-      return JSON.parse(relaxed);
-    } catch {
-      // try string match
-    }
-  }
-
-  const strMatch = /^["'](.*)["']$/.exec(s);
-  if (strMatch) {
-    return strMatch[1];
-  }
-
-  return null;
-}
-
-function cleanUrl(raw: string): string {
-  let url = raw.trim().replace(/[»"'`\]),.]+$/, '');
-  try {
-    const parsed = new URL(url);
-    if (parsed.search && /(?:%[0-9a-fA-F]{2}){8,}/.test(parsed.search)) {
-      url = `${parsed.origin}${parsed.pathname}`;
-    }
-  } catch {
-    // invalid URL format, ignore
-  }
-  return url;
-}
-
-export function extractToolCallsFromText(rawText: string, tools: Record<string, ToolDefinition>): ToolCallRequest[] {
-  const text = rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim() || rawText.trim();
-  const known = new Set(Object.keys(tools));
-  const results: ToolCallRequest[] = [];
-
-  const tryAdd = (obj: unknown): boolean => {
-    if (!obj) return false;
-    if (Array.isArray(obj)) {
-      let addedAny = false;
-      for (const item of obj) {
-        if (tryAdd(item)) addedAny = true;
-      }
-      return addedAny;
-    }
-    if (typeof obj !== 'object') return false;
-    const record = obj as Record<string, unknown>;
-    const funcRecord = (record.function && typeof record.function === 'object' ? record.function : undefined) as
-      Record<string, unknown> | undefined;
-    const name = record.name || funcRecord?.name || record.tool;
-    let args = record.arguments || funcRecord?.arguments || record.args || record.parameters || {};
-    if (typeof args === 'string') {
-      try {
-        args = JSON.parse(args);
-      } catch {
-        // keep string
-      }
-    }
-    if (name && typeof name === 'string' && known.has(name)) {
-      results.push({
-        toolCallId: `call_${Math.random().toString(36).slice(2, 10)}`,
-        toolName: name,
-        input: normalizeToolInput(name, args),
-      });
-      return true;
-    }
-    return false;
-  };
-
-  // 1. Tag format: <tool_call>...</tool_call>
-  const tags = text.match(/<tool_call>([\s\S]*?)<\/tool_call>/g);
-  if (tags) {
-    for (const t of tags) {
-      const clean = t.replace(/<\/?tool_call>/g, '').trim();
-      const parsed = parseRelaxedJson(clean);
-      if (parsed) tryAdd(parsed);
-    }
-    if (results.length > 0) return results;
-  }
-
-  // 2. Direct JSON or code block
-  const stripped = text
-    .trim()
-    .replace(/^```(?:json|javascript|js|python|py)?\s*/i, '')
-    .replace(/\s*```$/, '')
-    .trim();
-  const directParsed = parseRelaxedJson(stripped);
-  if (directParsed && tryAdd(directParsed)) return results;
-
-  // 3. Function call syntax: tool_name(...)
-  for (const name of known) {
-    const regex = new RegExp(`(?:^|[\\s\`(\\[;]|call:|tool:)${name}\\s*\\(`, 'g');
-    let match: RegExpExecArray | null;
-    while ((match = regex.exec(text)) !== null) {
-      const openParenIndex = text.indexOf('(', match.index);
-      if (openParenIndex === -1) continue;
-      const startArgs = openParenIndex + 1;
-      let depth = 1;
-      let inString: string | null = null;
-      let endArgs = -1;
-      for (let i = startArgs; i < text.length; i++) {
-        const ch = text[i];
-        if (inString) {
-          if (ch === '\\') {
-            i++;
-            continue;
-          }
-          if (ch === inString) inString = null;
-        } else {
-          if (ch === '"' || ch === "'" || ch === '`') inString = ch;
-          else if (ch === '(') depth++;
-          else if (ch === ')') {
-            depth--;
-            if (depth === 0) {
-              endArgs = i;
-              break;
-            }
-          }
-        }
-      }
-      if (endArgs !== -1) {
-        const rawArgs = text.slice(startArgs, endArgs).trim();
-        const parsed = parseRelaxedJson(rawArgs);
-        if (parsed !== null) {
-          results.push({
-            toolCallId: `call_${Math.random().toString(36).slice(2, 10)}`,
-            toolName: name,
-            input: normalizeToolInput(name, parsed),
-          });
-        }
-      }
-    }
-  }
-  if (results.length > 0) return results;
-
-  // 4. Embedded JSON object
-  const matches = text.match(/\{[\s\S]*?"(?:name|tool)"\s*:\s*"[^"]+"[\s\S]*?\}/g);
-  if (matches) {
-    for (const m of matches) {
-      const parsed = parseRelaxedJson(m);
-      if (parsed) tryAdd(parsed);
-    }
-  }
-
-  // 5. Line calls: ask_user: ...
-  const askMatch = /(?:^|\n)\s*ask_user\s*:\s*(.+)(?:\n|$)/i.exec(text);
-  if (askMatch && known.has('ask_user')) {
-    let q = askMatch[1].trim();
-    if ((q.startsWith('"') && q.endsWith('"')) || (q.startsWith("'") && q.endsWith("'"))) {
-      q = q.slice(1, -1);
-    }
-    results.push({
-      toolCallId: `call_${Math.random().toString(36).slice(2, 10)}`,
-      toolName: 'ask_user',
-      input: { question: q },
-    });
-  }
-
-  // 6. Bare or shorthand line calls
-  if (known.has('snapshot') && /(?:^|\n)\s*(?:call:|tool:)?\s*`*snapshot(?:\(\))?`*[\s.;]*(?:\n|$)/i.test(text)) {
-    results.push({
-      toolCallId: `call_${Math.random().toString(36).slice(2, 10)}`,
-      toolName: 'snapshot',
-      input: {},
-    });
-    return results;
-  }
-
-  const clickLineMatch = /(?:^|\n)\s*(?:call:|tool:)?\s*`*click\s+\[?([a-zA-Z0-9_-]+)\]?`*[\s.;]*(?:\n|$)/i.exec(text);
-  if (clickLineMatch && known.has('click')) {
-    results.push({
-      toolCallId: `call_${Math.random().toString(36).slice(2, 10)}`,
-      toolName: 'click',
-      input: { target: { ref: clickLineMatch[1] } },
-    });
-    return results;
-  }
-
-  const readLineMatch = /(?:^|\n)\s*(?:call:|tool:)?\s*`*read\s+\[?([a-zA-Z0-9_-]+)\]?`*[\s.;]*(?:\n|$)/i.exec(text);
-  if (readLineMatch && known.has('read')) {
-    results.push({
-      toolCallId: `call_${Math.random().toString(36).slice(2, 10)}`,
-      toolName: 'read',
-      input: { target: { ref: readLineMatch[1] } },
-    });
-    return results;
-  }
-
-  if (known.has('navigate')) {
-    const navMatch = /(?:navigate(?:\s+to)?|goto|open|url:?)\s*[:=]?\s*[`"'(«]?\s*(https?:\/\/[^\s`"'»)\],]+)/i.exec(
-      text,
-    );
-    if (navMatch) {
-      results.push({
-        toolCallId: `call_${Math.random().toString(36).slice(2, 10)}`,
-        toolName: 'navigate',
-        input: { url: cleanUrl(navMatch[1]) },
-      });
-      return results;
-    }
-    const bracketUrl = /«(https?:\/\/[^»\s]+)»/.exec(text);
-    if (bracketUrl) {
-      results.push({
-        toolCallId: `call_${Math.random().toString(36).slice(2, 10)}`,
-        toolName: 'navigate',
-        input: { url: cleanUrl(bracketUrl[1]) },
-      });
-      return results;
-    }
-    const mdLink = /\[(?:[^\]]*)\]\((https?:\/\/[^\s)]+)\)/.exec(text);
-    if (mdLink) {
-      results.push({
-        toolCallId: `call_${Math.random().toString(36).slice(2, 10)}`,
-        toolName: 'navigate',
-        input: { url: cleanUrl(mdLink[1]) },
-      });
-      return results;
-    }
-  }
-
-  return results;
-}
-
 function sleepFor(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise(resolve => {
     const timer = setTimeout(resolve, ms);
@@ -514,7 +226,6 @@ async function streamTurnNow(request: TurnRequest): Promise<TurnResult> {
   for (;;) {
     attempt++;
     let text = '';
-    let reasoningText = '';
     let started = false;
     const toolCalls: ToolCallRequest[] = [];
     let finish: TurnFinish = 'other';
@@ -547,9 +258,7 @@ async function streamTurnNow(request: TurnRequest): Promise<TurnResult> {
           }
           case 'reasoning-delta': {
             started = true;
-            const deltaPart = part as { text?: string; reasoningText?: string; textDelta?: string };
-            const delta = deltaPart.text ?? deltaPart.reasoningText ?? deltaPart.textDelta ?? '';
-            reasoningText += delta;
+            // Never treat hidden reasoning as a reply or persist it.
             break;
           }
           case 'tool-call': {
@@ -589,35 +298,28 @@ async function streamTurnNow(request: TurnRequest): Promise<TurnResult> {
       return { text, toolCalls: [], finish: 'aborted', usage, durationMs: Date.now() - start, attempts: attempt };
     }
     if (failure === undefined) {
-      if (toolCalls.length === 0 && request.tools) {
-        if (text.trim()) {
-          const extracted = extractToolCallsFromText(text, request.tools);
-          if (extracted.length > 0) {
-            toolCalls.push(...extracted);
-            text = '';
-            finish = 'tool-calls';
-          }
-        }
-        if (toolCalls.length === 0 && reasoningText.trim()) {
-          const fromReasoning = extractToolCallsFromText(reasoningText, request.tools);
-          if (fromReasoning.length > 0) {
-            toolCalls.push(...fromReasoning);
-            text = '';
-            finish = 'tool-calls';
-          } else if (!text.trim()) {
-            text = reasoningText.replace(/<\/?think>/gi, '').trim();
-          }
+      // Text and reasoning cannot create calls. Reject partial, duplicate or unadvertised events.
+      const seen = new Set<string>();
+      const invalidIds = toolCalls.some(call => {
+        if (!call.toolCallId || seen.has(call.toolCallId)) return true;
+        seen.add(call.toolCallId);
+        return false;
+      });
+      if (invalidIds || (finish !== 'tool-calls' && finish !== 'length')) {
+        if (toolCalls.length && finish !== 'aborted') finish = 'error';
+        toolCalls.length = 0;
+      } else if (
+        finish === 'length' ||
+        toolCalls.some(call => call.invalid || !Object.hasOwn(request.tools ?? {}, call.toolName))
+      ) {
+        // Preserve native rejection receipts for the loop. No member of this batch can dispatch.
+        for (const call of toolCalls) {
+          call.input = {};
+          call.invalid = 'Incomplete or unsupported tool batch';
         }
       }
       const cost = usage && usage.cost === undefined ? await request.chat.takeCost?.() : undefined;
       if (usage && cost !== undefined) usage = { ...usage, cost };
-      if (!reasoningText.trim()) {
-        const thinkMatch = text.match(/<think>([\s\S]*?)<\/think>/i);
-        if (thinkMatch) {
-          reasoningText = thinkMatch[1].trim();
-          text = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
-        }
-      }
       const turnResult: TurnResult = {
         text,
         toolCalls,
@@ -630,14 +332,6 @@ async function streamTurnNow(request: TurnRequest): Promise<TurnResult> {
         ...(imagesDropped ? { imagesDropped } : {}),
         ...(reasoningIgnored ? { reasoningIgnored } : {}),
       };
-      if (reasoningText.trim()) {
-        Object.defineProperty(turnResult, 'reasoningText', {
-          value: reasoningText.trim(),
-          writable: true,
-          configurable: true,
-          enumerable: false,
-        });
-      }
       return turnResult;
     }
     // The same request once more, not counted as an attempt: at Low's value when None's was refused, without the option
@@ -677,7 +371,9 @@ async function streamTurnNow(request: TurnRequest): Promise<TurnResult> {
       finish: 'error',
       usage,
       error: {
-        message: errorText(failure),
+        message: request.chat.spec.apiKey
+          ? errorText(failure).replaceAll(request.chat.spec.apiKey, '[redacted]')
+          : errorText(failure),
         status: getApiCallStatusCode(failure),
         overflow: isContextOverflow(failure),
         // fetch rejects with a TypeError when the network fails.

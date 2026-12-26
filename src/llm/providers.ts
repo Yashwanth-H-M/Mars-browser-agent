@@ -1,3 +1,4 @@
+import { providerFetch } from './destination';
 // Provider factories, ported from the current Nanobrowser's src/background/llm/providers.ts and reduced to the
 // providers of the first release. The loop runs tools itself, so a model handle is only a model, its call settings and
 // its provider options.
@@ -68,7 +69,7 @@ export function openAICompatibleBaseUrl(kind: ProviderKind, baseUrl?: string): s
 
 export function createModel(spec: ModelSpec, options: CreateModelOptions = {}): ChatModel {
   const { kind, modelName, apiKey } = spec;
-  const fetch = options.fetch;
+  const fetch = providerFetch(spec, options.fetch);
   switch (kind) {
     case 'anthropic': {
       const anthropic = createAnthropic({
@@ -130,7 +131,7 @@ export function createModel(spec: ModelSpec, options: CreateModelOptions = {}): 
         ...(kind === 'openrouter'
           ? {
               headers: {
-                'HTTP-Referer': 'https://github.com/Yashwanth-H-M/Mars-Fully-Agentic-Browser',
+                'HTTP-Referer': 'https://github.com/Yashwanth-H-M/Mars-browser-agent',
                 'X-Title': 'Mars',
               },
             }

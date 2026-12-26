@@ -1,16 +1,16 @@
 {
   "name": "mars",
-  "version": "0.3.1",
+  "version": "0.9.0",
   "private": true,
-  "description": "Mars: Fully Agentic AI Browser",
+  "description": "Mars — Autonomous Browser Intelligence",
   "author": "Yashwanth H M",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Yashwanth-H-M/Mars-Fully-Agentic-Browser.git"
+    "url": "https://github.com/Yashwanth-H-M/Mars-browser-agent.git"
   },
-  "homepage": "https://github.com/Yashwanth-H-M/Mars-Fully-Agentic-Browser#readme",
+  "homepage": "https://github.com/Yashwanth-H-M/Mars-browser-agent#readme",
   "bugs": {
-    "url": "https://github.com/Yashwanth-H-M/Mars-Fully-Agentic-Browser/issues"
+    "url": "https://github.com/Yashwanth-H-M/Mars-browser-agent/issues"
   },
   "license": "Apache-2.0",
   "type": "module",

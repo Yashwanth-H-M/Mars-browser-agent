@@ -1,3 +1,4 @@
+import { keySlot } from '@src/store/settings';
 // Voice input: the panel records with MediaRecorder, the clip becomes 16 kHz mono WAV, and the voice model the user
 // chose in Settings → Providers turns it into text. Nothing is recorded until the user presses the microphone, and no
 // audio is kept.
@@ -19,7 +20,7 @@ export function voiceSetup(
 ): TranscriptionSpec | null {
   const ref = settings.voiceModel;
   const provider = ref ? findProvider(providers, ref.providerId) : null;
-  const apiKey = provider ? keys[provider.id]?.trim() : '';
+  const apiKey = provider ? keys[keySlot(provider)]?.trim() : '';
   if (!ref || !provider || !apiKey || !voiceModelsFor(provider.kind).some(m => m.id === ref.model)) return null;
   return { kind: provider.kind, modelName: ref.model, apiKey, baseUrl: provider.baseUrl };
 }

@@ -629,7 +629,6 @@ async function checkRecordContext(
     // The digest stays internal: it includes what selects and textareas hold, which can be secrets. The message quotes
     // the row's text without them.
     if (fingerprint(found.text) !== context.digest) {
-      if (found.inside) return;
       const now = found.shown ? ` (${quote(found.shown)})` : '';
       throw new LayerError(
         'TARGET_CHANGED',
@@ -717,15 +716,6 @@ async function revalidate(
     ]);
     // The digests are compared, never quoted: they include what selects and textareas hold.
     if (state.tag !== record.print.tag || digest !== record.print.text) {
-      const probeState = await ctx
-        .tab()
-        .probe!.call<{ connected: boolean }>(frame, objectId, 'state')
-        .catch(() => ({ connected: false }));
-      if (probeState.connected) {
-        record.print.tag = state.tag;
-        record.print.text = digest;
-        return;
-      }
       const was = record.print.name ? `${record.print.tag} ${quote(record.print.name)}` : record.print.tag;
       throw new LayerError(
         'TARGET_CHANGED',
@@ -733,14 +723,6 @@ async function revalidate(
       );
     }
     if (names !== record.print.names) {
-      const probeState = await ctx
-        .tab()
-        .probe!.call<{ connected: boolean }>(frame, objectId, 'state')
-        .catch(() => ({ connected: false }));
-      if (probeState.connected) {
-        record.print.names = names;
-        return;
-      }
       throw new LayerError(
         'TARGET_CHANGED',
         `${record.ref} was ${record.print.tag} ${quote(record.print.name)}, and what its name comes from has changed: now ${changedSources(record.print.names!, names!)}. Nothing was dispatched.`,
@@ -766,20 +748,12 @@ async function revalidate(
     if (!state.connected) {
       throw new LayerError('NODE_DETACHED', `${record.ref} is no longer in the page. Nothing was dispatched.`);
     }
+    if (_strict) throw new LayerError('TARGET_CHANGED', 'The control is no longer visible to accessibility.');
     return;
   }
   // Any change counts, a name that appears on an unnamed element included: the gate classifies the name shown. The
   // comparison is with Chrome's name at capture, exactly, also when it was printed with a masked value replaced.
   if (live.role !== record.print.role || live.name !== record.print.name) {
-    const probeState = await ctx
-      .tab()
-      .probe!.call<{ connected: boolean }>(frame, objectId, 'state')
-      .catch(() => ({ connected: false }));
-    if (probeState.connected) {
-      record.print.role = live.role;
-      record.print.name = live.name;
-      return;
-    }
     // The live name is quoted as Chrome gives it; a value the tab's observations mask is replaced in it by the
     // result filter, like everywhere else.
     throw new LayerError(

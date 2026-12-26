@@ -1,5 +1,3 @@
-// A card on the settings page, after Claude in Chrome's: a thin border and no shadow, generous padding, and an optional
-// title and description above the card's contents.
 import { Children, cloneElement, isValidElement, useId } from 'react';
 import type { ReactNode } from 'react';
 
@@ -15,7 +13,7 @@ export function SettingsCard({
   className?: string;
 }) {
   return (
-    <section className="rounded-xl border border-nb-border bg-nb-bg p-5 sm:px-8 sm:py-7">
+    <section className="settings-card">
       {title ? (
         <div className={`flex flex-col gap-1.5 ${children ? 'mb-6' : ''}`}>
           <h3 className="text-xl font-semibold">{title}</h3>
@@ -28,7 +26,7 @@ export function SettingsCard({
 }
 
 /**
- * One setting, as Claude in Chrome lays it out: its name with a muted line under it at the left, the control at the
+ * One setting with its name with a muted line under it at the left, the control at the
  * right. Below 640 px the control goes under the text. The control carries its own `aria-label`; the row is a group
  * named by its text, and each control is described by the row's description, so a screen reader reads it on the
  * control as well as on entering the group.

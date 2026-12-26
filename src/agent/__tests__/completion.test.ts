@@ -99,7 +99,8 @@ describe('what creates and clears debt', () => {
     expect(clearsDebt('snapshot', ok('s', { page: page(4, 'full') }), item)).toBe(true);
     expect(clearsDebt('scroll', effect(4), item)).toBe(true);
     expect(clearsDebt('scroll', effect(3), item)).toBe(false);
-    expect(clearsDebt('wait', ok('w', { data: { met: 'text' } }), item)).toBe(true);
+    expect(clearsDebt('wait', ok('w', { data: { met: 'text' } }), item)).toBe(false);
+    expect(clearsDebt('wait', ok('w', { page: page(4, 'full'), data: { met: 'text' } }), item)).toBe(true);
     expect(clearsDebt('wait', ok('w', { data: { met: 'time' } }), item)).toBe(false);
     expect(clearsDebt('snapshot', failed('MODAL_PENDING'), item)).toBe(false);
     expect(clearsDebt('snapshot', ok('s', { page: { ...page(4, 'full'), tabId: 2 } }), item)).toBe(false);
@@ -156,7 +157,7 @@ describe('done and verification debt', () => {
     // The tab closes itself after the click.
     setTimeout(() => (layer.tabsData = { tabs: [], activeTabId: null }), 0);
     const { end } = await c;
-    expect(end.outcome).toBe('success');
+    expect(end.outcome).toBe('partial');
     expect(end.summary).toMatch(/not verified, the tab closed/);
   });
 

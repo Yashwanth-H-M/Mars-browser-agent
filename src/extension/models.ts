@@ -1,3 +1,4 @@
+import { keySlot } from '@src/store/settings';
 // Resolves a conversation's live model and effort to a callable model and its profile, from the stored providers and
 // keys. The key leaves storage only to build the provider client.
 import { createModel, detectContext, makePair, resolveProfile } from '@src/llm';
@@ -41,10 +42,13 @@ export async function resolveModel(pair: LivePair | null): Promise<ResolvedModel
   const providers = await providersStorage.get();
   const found = findModel(providers, ref);
   if (!found) throw new ModelUnavailable(`The model ${ref.model} is no longer configured. Choose another one.`);
-  if (found.model.noToolCalling && found.provider.kind !== 'ollama' && found.provider.kind !== 'lmstudio') {
+  if (found.model.noToolCalling) {
     throw new ModelUnavailable(`${ref.model} did not pass the tool-calling test and cannot run the agent.`);
   }
   const keys = await keysStorage.get();
+  if (['openai', 'anthropic', 'gemini', 'openrouter'].includes(found.provider.kind) && !keys[keySlot(found.provider)]) {
+    throw new ModelUnavailable('Your session key is missing. Open Settings → Providers to add it again.');
+  }
   // Ollama and LM Studio are asked again at the start of each run: the window a server loads can change. A slow or
   // silent server keeps the value found before.
   let detectedContext = found.model.detectedContext;
@@ -78,7 +82,7 @@ export async function resolveModel(pair: LivePair | null): Promise<ResolvedModel
   const chat = createModel({
     kind: found.provider.kind,
     modelName: found.model.name,
-    apiKey: keys[found.provider.id],
+    apiKey: keys[keySlot(found.provider)],
     baseUrl: found.provider.baseUrl,
     maxOutputTokens: profile.maxOutput,
     // Ollama and LM Studio take one request at a time by default; more wait in the extension, not on the server.
