@@ -91,9 +91,10 @@ export async function transcribeAudio(
   const { kind, modelName, apiKey } = spec;
   const baseURL = spec.baseUrl?.trim() ? { baseURL: spec.baseUrl.trim() } : {};
   let model;
-  if (kind === 'openai') model = createOpenAI({ apiKey, ...baseURL, fetch: providerFetch(spec,options.fetch) }).transcription(modelName);
+  if (kind === 'openai')
+    model = createOpenAI({ apiKey, ...baseURL, fetch: providerFetch(spec, options.fetch) }).transcription(modelName);
   else if (kind === 'gemini')
-    model = createGoogle({ apiKey, ...baseURL, fetch: providerFetch(spec,options.fetch) }).transcription(modelName);
+    model = createGoogle({ apiKey, ...baseURL, fetch: providerFetch(spec, options.fetch) }).transcription(modelName);
   else throw new Error(`${kind} has no voice models`);
   try {
     const result = await transcribe({

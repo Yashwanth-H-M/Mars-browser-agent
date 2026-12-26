@@ -17,7 +17,6 @@ const EMPTY: Record<string, SiteRuleEntry> = {};
 
 /** The three rules, each with what it does, listed above the sites. */
 const RULES = [
-
   ['perm.ask', 'perm.askHint'],
   ['perm.block', 'perm.blockHint'],
 ] as const;
@@ -86,9 +85,8 @@ export function PermissionsSection() {
                     <td className="py-2">
                       <Select
                         aria-label={t('perm.ruleFor', { site: key })}
-                        value={entry.rule==='allow'?'ask':entry.rule}
+                        value={entry.rule === 'allow' ? 'ask' : entry.rule}
                         onChange={e => void setRuleOf(key, e.target.value as SiteRule)}>
-
                         <option value="ask">{t('perm.ask')}</option>
                         <option value="block">{t('perm.block')}</option>
                       </Select>
@@ -133,7 +131,6 @@ export function PermissionsSection() {
               className="w-64"
             />
             <Select aria-label={t('perm.rule')} value={rule} onChange={e => setRule(e.target.value as SiteRule)}>
-
               <option value="ask">{t('perm.ask')}</option>
               <option value="block">{t('perm.block')}</option>
             </Select>

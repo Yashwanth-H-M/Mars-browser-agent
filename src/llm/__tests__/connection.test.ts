@@ -49,7 +49,10 @@ describe('testConnection', () => {
     const fetch = vi.fn(async () =>
       sse([chunk({ role: 'assistant', content: '' }), chunk({}, 'length')]),
     ) as unknown as typeof globalThis.fetch;
-    const r = await testConnection({ kind: 'openai-compatible', modelName: 'm', baseUrl: 'http://localhost/v1' }, { fetch });
+    const r = await testConnection(
+      { kind: 'openai-compatible', modelName: 'm', baseUrl: 'http://localhost/v1' },
+      { fetch },
+    );
     expect(r).toMatchObject({ ok: false, toolCalling: false, error: CUT_SHORT });
   });
 

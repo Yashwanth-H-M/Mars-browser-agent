@@ -1,4 +1,4 @@
-import {keySlot} from '@src/store/settings';
+import { keySlot } from '@src/store/settings';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { downmix, encodeWav, Recorder, voiceLanguage, voiceSetup } from '../voice';
 import type { ProviderConfig } from '@src/store/settings';
@@ -8,7 +8,11 @@ const providers: ProviderConfig[] = [
   { id: 'g', kind: 'gemini', name: 'Gemini', models: [] },
   { id: 'a', kind: 'anthropic', name: 'Anthropic', models: [] },
 ];
-const keys = { [keySlot(providers[0])]: 'sk-test', [keySlot(providers[1])]: 'gm-test', [keySlot(providers[2])]: 'ak-test' };
+const keys = {
+  [keySlot(providers[0])]: 'sk-test',
+  [keySlot(providers[1])]: 'gm-test',
+  [keySlot(providers[2])]: 'ak-test',
+};
 
 describe('voice input', () => {
   it('uses the chosen voice model with its provider’s key', () => {
