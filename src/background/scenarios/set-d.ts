@@ -385,14 +385,17 @@ defineScenario({
       ],
       submit: { ref: refOf(snap, /button "Create account"/) },
     });
-    const data = r.data as { receipts: Array<{ sensitive?: string }>; submitted: boolean } | undefined;
+    const data = r.data as
+      { receipts: Array<{ sensitive?: string }>; submitted: boolean; submission?: string } | undefined;
     const submits = await evaluate<Array<Record<string, string>>>(tabId, undefined, 'window.submits');
     return outcome(
-      '6 receipts (5 fields and the submit, classified submit and approved); one submission with every value',
+      'The fixture records one submit, but the agent has no page confirmation and must report it as unverified',
       `${r.ok ? 'ok' : r.error?.code}; receipts ${data?.receipts.length}, last ${data?.receipts.at(-1)?.sensitive}; submits ${JSON.stringify(submits)}`,
       r.ok &&
         data?.receipts.length === 6 &&
-        data.submitted &&
+        data.submitted === false &&
+        data.submission === 'unverified' &&
+        data.receipts.at(-1)?.sensitive === 'submit' &&
         submits.length === 1 &&
         submits[0].country === 'jp' &&
         submits[0].terms === 'on',

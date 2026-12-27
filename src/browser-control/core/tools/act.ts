@@ -97,10 +97,10 @@ export async function click(ctx: ToolContext, args: ClickArgs): Promise<ToolOutc
         shown: first.record.print.shown,
         role: first.record.print.role,
       });
-      if (judged.category) {
+      if (judged.category || judged.uncertain) {
         throw new LayerError(
           'INVALID_ARGUMENT',
-          `${first.description} is a ${judged.category} action (${judged.reason}); it can be clicked once per call, not ${args.count} times. Nothing was dispatched.`,
+          `${first.description} is a ${judged.category ?? 'potential write'} action (${judged.reason}); it can be clicked once per call, not ${args.count} times. Nothing was dispatched.`,
         );
       }
     }
@@ -115,10 +115,10 @@ export async function click(ctx: ToolContext, args: ClickArgs): Promise<ToolOutc
     try {
       checkCancelled(ctx);
       // The page may have changed what the target does between the check above and the gate's own classification.
-      if ((args.count ?? 1) > 1 && gate.category) {
+      if ((args.count ?? 1) > 1 && (gate.category || gate.uncertain)) {
         throw new LayerError(
           'INVALID_ARGUMENT',
-          `${target.description} is a ${gate.category} action (${gate.reason}); it can be clicked once per call, not ${args.count} times. Nothing was dispatched.`,
+          `${target.description} is a ${gate.category ?? 'potential write'} action (${gate.reason}); it can be clicked once per call, not ${args.count} times. Nothing was dispatched.`,
         );
       }
       const { outcome, evidence } = await withEvidence(ctx, target, args.expect, {}, () =>

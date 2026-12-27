@@ -1,12 +1,19 @@
 // One streaming model call per turn, with no automatic tool execution: the loop runs the tools itself. Retries are
 // ours: rate limits, server errors and network failures get exponential backoff with jitter, honour Retry-After, and
-// stop after 3 attempts. Once text has streamed, an error ends the turn with a message rather than retrying (pi-ai's
-// model). The model's reasoning parts are read and discarded: no reasoning is stored or sent back.
+// stop at the configured attempt and delay limits. A partial reply ends the turn without retrying.
+// The model's reasoning parts are discarded.
 import { jsonSchema, streamText, tool } from 'ai';
 import type { JSONSchema7, ModelMessage, ToolSet } from 'ai';
 import type { ChatModel } from './providers';
 import type { WireEffort } from './catalogue';
-import { errorText, getApiCallStatusCode, isRetryable, retryAfterMs, unwrapError } from './errors';
+import {
+  errorText,
+  getApiCallStatusCode,
+  isRetryable,
+  providerErrorMessage,
+  retryAfterMs,
+  unwrapError,
+} from './errors';
 import { isContextOverflow } from './overflow';
 import { withSlot } from './limiter';
 
@@ -47,6 +54,8 @@ export interface TurnResult {
   /** Null when the server reported no usage. */
   usage: TokenUsage | null;
   error?: { message: string; status?: number; overflow: boolean; network?: boolean };
+  /** Safe capability signals for model probes, independent of displayed diagnostics. */
+  refused?: { reasoning: boolean; images: boolean };
   durationMs: number;
   attempts: number;
   /**
@@ -100,19 +109,24 @@ export function toToolSet(tools: Record<string, ToolDefinition>): ToolSet {
   );
 }
 
-function sleepFor(ms: number, signal?: AbortSignal): Promise<void> {
+/** Pacing and retry delays both end on Stop. The caller checks the signal before sending. */
+export function waitForModelDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
   return new Promise(resolve => {
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener('abort', () => {
+    const finish = () => {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', finish);
       resolve();
-    });
+    };
+    const timer = setTimeout(finish, ms);
+    signal?.addEventListener('abort', finish, { once: true });
   });
 }
 
 export function backoffMs(attempt: number, policy: RetryPolicy, error: unknown, random = Math.random): number {
   const asked = retryAfterMs(error);
-  if (asked !== undefined) return Math.min(asked, policy.maxMs);
+  // The provider's minimum must never be shortened to fit the automatic wait budget.
+  if (asked !== undefined) return asked;
   const exp = policy.baseMs * 2 ** (attempt - 1);
   return Math.min(policy.maxMs, exp / 2 + random() * (exp / 2));
 }
@@ -176,12 +190,21 @@ export function withoutImages(messages: ModelMessage[]): ModelMessage[] | null {
 
 /** Runs one turn: streams the reply, collects its tool calls, retries before anything streamed. */
 export async function streamTurn(request: TurnRequest): Promise<TurnResult> {
+  const aborted = (): TurnResult => ({
+    text: '',
+    toolCalls: [],
+    finish: 'aborted',
+    usage: null,
+    durationMs: 0,
+    attempts: 0,
+  });
+  if (request.signal?.aborted) return aborted();
   const { maxConcurrent, baseUrl, kind } = request.chat.spec;
   if (!maxConcurrent) return streamTurnNow(request);
   try {
     return await withSlot(`${kind} ${baseUrl ?? ''}`, maxConcurrent, () => streamTurnNow(request), request.signal);
   } catch {
-    return { text: '', toolCalls: [], finish: 'aborted', usage: null, durationMs: 0, attempts: 0 };
+    return aborted();
   }
 }
 
@@ -212,7 +235,7 @@ export function sanitizeWellFormed<T>(val: T): T {
 
 async function streamTurnNow(request: TurnRequest): Promise<TurnResult> {
   const policy = request.retry ?? DEFAULT_RETRY;
-  const sleep = request.sleep ?? sleepFor;
+  const sleep = request.sleep ?? waitForModelDelay;
   const start = Date.now();
   const tools = request.tools && Object.keys(request.tools).length ? toToolSet(request.tools) : undefined;
   let attempt = 0;
@@ -263,7 +286,7 @@ async function streamTurnNow(request: TurnRequest): Promise<TurnResult> {
           }
           case 'tool-call': {
             started = true;
-            const invalid = 'invalid' in part && part.invalid ? errorText(part.error) : undefined;
+            const invalid = 'invalid' in part && part.invalid ? 'Invalid tool arguments' : undefined;
             toolCalls.push({
               toolCallId: part.toolCallId,
               toolName: part.toolName,
@@ -337,8 +360,10 @@ async function streamTurnNow(request: TurnRequest): Promise<TurnResult> {
     // The same request once more, not counted as an attempt: at Low's value when None's was refused, without the option
     // when a value was refused, or without its images when they were.
     const status = getApiCallStatusCode(failure);
+    const detail = errorText(failure);
+    const refused = { reasoning: refusesReasoning(status, detail), images: refusesImages(status, detail) };
     const fallback = !started && request.fallback !== false;
-    if (fallback && reasoning !== undefined && refusesReasoning(status, errorText(failure))) {
+    if (fallback && reasoning !== undefined && refused.reasoning) {
       if (noneRetry !== undefined) {
         reasoning = noneRetry;
         noneRetry = undefined;
@@ -350,34 +375,46 @@ async function streamTurnNow(request: TurnRequest): Promise<TurnResult> {
       attempt--;
       continue;
     }
-    const stripped = fallback && refusesImages(status, errorText(failure)) ? withoutImages(messages) : null;
+    const stripped = fallback && refused.images ? withoutImages(messages) : null;
     if (stripped) {
       messages = stripped;
       imagesDropped = true;
       attempt--;
       continue;
     }
-    if (!started && attempt < policy.attempts && isRetryable(failure)) {
-      await sleep(backoffMs(attempt, policy, failure), request.signal);
+    const delay =
+      !started && attempt < policy.attempts && isRetryable(failure) ? backoffMs(attempt, policy, failure) : undefined;
+    if (delay !== undefined && delay <= policy.maxMs) {
+      await sleep(delay, request.signal);
       if (request.signal?.aborted) {
         return { text, toolCalls: [], finish: 'aborted', usage, durationMs: Date.now() - start, attempts: attempt };
       }
       continue;
     }
+    const overflow = status !== 429 && delay === undefined && isContextOverflow(failure);
+    const network = unwrapError(failure) instanceof TypeError;
+    const message =
+      delay === undefined
+        ? overflow
+          ? 'Input exceeds the model context. Shorten the task or reduce attachments.'
+          : network && status === undefined
+            ? 'Network error. Check the provider address and connection.'
+            : providerErrorMessage(status, status === 429 ? retryAfterMs(failure) : undefined)
+        : `${status === 429 ? 'Provider rate limit (429).' : 'Provider requested a longer wait.'} Automatic retry stopped. Wait at least ${Math.ceil(delay / 1000)} seconds before trying again.`;
     return {
       text,
       // A reply that failed part way runs none of its calls.
       toolCalls: [],
       finish: 'error',
       usage,
+      ...(refused.reasoning || refused.images ? { refused } : {}),
       error: {
-        message: request.chat.spec.apiKey
-          ? errorText(failure).replaceAll(request.chat.spec.apiKey, '[redacted]')
-          : errorText(failure),
-        status: getApiCallStatusCode(failure),
-        overflow: isContextOverflow(failure),
+        message: request.chat.spec.apiKey ? message.replaceAll(request.chat.spec.apiKey, '[redacted]') : message,
+        status,
+        // A per-minute token limit must not start a second request through context recovery.
+        overflow,
         // fetch rejects with a TypeError when the network fails.
-        network: unwrapError(failure) instanceof TypeError,
+        network,
       },
       durationMs: Date.now() - start,
       attempts: attempt,

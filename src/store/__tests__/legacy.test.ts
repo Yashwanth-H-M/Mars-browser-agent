@@ -1,6 +1,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import old from '../../../fixtures/upgrade/old-storage.json';
-import { deleteOldChats, isOldChatKey, localTime, oldChatsFilename, oldChatsMarkdown, readOldChats } from '../legacy';
+import {
+  deleteLegacyKeys,
+  hasLegacyKeys,
+  deleteOldChats,
+  isOldChatKey,
+  localTime,
+  oldChatsFilename,
+  oldChatsMarkdown,
+  readOldChats,
+} from '../legacy';
 
 function fakeLocal(initial: Record<string, unknown>) {
   const data: Record<string, unknown> = structuredClone(initial);
@@ -12,6 +21,7 @@ function fakeLocal(initial: Record<string, unknown>) {
           const list = typeof keys === 'string' ? [keys] : keys;
           return structuredClone(Object.fromEntries(list.filter(k => k in data).map(k => [k, data[k]])));
         },
+        getBytesInUse: async (key: string) => (key in data ? 42 : 0),
         set: async (items: Record<string, unknown>) => void Object.assign(data, items),
         remove: async (keys: string[] | string) => {
           for (const k of typeof keys === 'string' ? [keys] : keys) delete data[k];
@@ -24,6 +34,19 @@ function fakeLocal(initial: Record<string, unknown>) {
 }
 
 afterEach(() => vi.unstubAllGlobals());
+
+it('clears only obsolete local credentials on request and verifies removal without reading them', async () => {
+  const data = fakeLocal({ 'nb.keys': { old: 'offline' }, 'nb.settings': { existing: true } });
+  const get = vi.spyOn(chrome.storage.local, 'get');
+  expect(await hasLegacyKeys()).toBe(true);
+  const remove = vi.spyOn(chrome.storage.local, 'remove');
+  remove.mockImplementationOnce(async () => {});
+  await expect(deleteLegacyKeys()).rejects.toThrow();
+  await deleteLegacyKeys();
+  expect(await hasLegacyKeys()).toBe(false);
+  expect(data).toEqual({ 'nb.settings': { existing: true } });
+  expect(get).not.toHaveBeenCalled();
+});
 
 describe('the old conversations', () => {
   it('knows which keys are theirs', () => {

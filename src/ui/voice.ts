@@ -1,10 +1,16 @@
-import { keySlot } from '@src/store/settings';
 // Voice input: the panel records with MediaRecorder, the clip becomes 16 kHz mono WAV, and the voice model the user
 // chose in Settings → Providers turns it into text. Nothing is recorded until the user presses the microphone, and no
 // audio is kept.
-import { voiceModelsFor } from '@src/llm/transcribe';
+import { transcribeAudio, voiceModelsFor } from '@src/llm/transcribe';
 import type { TranscriptionSpec } from '@src/llm/transcribe';
-import { findProvider } from '@src/store/settings';
+import {
+  findProvider,
+  keySlot,
+  keysStorage,
+  providersStorage,
+  settingsStorage,
+  modelDestination,
+} from '@src/store/settings';
 import type { ProviderConfig, Settings } from '@src/store/settings';
 
 /** A recording stops by itself after two minutes, and is then transcribed. */
@@ -28,6 +34,36 @@ export function voiceSetup(
 /** The language hint sent with a recording: none for 'auto', so the model detects it. */
 export function voiceLanguage(setting: string): string | undefined {
   return setting && setting !== 'auto' ? setting : undefined;
+}
+
+/** Bind a clip to the voice selection at record time. Revalidate even for SDK retries. */
+export function voiceSender(settings: Settings, providers: ProviderConfig[], keys: Record<string, string>) {
+  const voice = voiceSetup(settings, providers, keys);
+  const ref = settings.voiceModel;
+  const provider = ref && findProvider(providers, ref.providerId);
+  if (!voice || !provider || !ref) return null;
+  const destination = modelDestination(provider, keys);
+  return (audio: Uint8Array) =>
+    transcribeAudio(voice, audio, {
+      language: voiceLanguage(settings.dictationLanguage),
+      fetch: async (input, init) => {
+        const [current, list, secrets] = await Promise.all([
+          settingsStorage.get(),
+          providersStorage.get(),
+          keysStorage.get(),
+        ]);
+        const fresh = findProvider(list, ref.providerId);
+        if (
+          !fresh ||
+          current.voiceModel?.providerId !== ref.providerId ||
+          current.voiceModel.model !== ref.model ||
+          modelDestination(fresh, secrets) !== destination ||
+          secrets[keySlot(fresh)]?.trim() !== voice.apiKey
+        )
+          throw new Error('Voice selection changed.');
+        return globalThis.fetch(input, init);
+      },
+    });
 }
 
 /** 16-bit PCM WAV of mono samples in [-1, 1]. */

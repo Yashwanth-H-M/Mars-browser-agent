@@ -185,7 +185,10 @@ export class RefRegistry {
    * with a new loaderId drops its refs as a new document. A frame's descendants are covered too, since they are
    * either gone or carry new loader IDs themselves.
    */
-  reconcile(tabId: number, frames: ReadonlyArray<{ frameId: string; loaderId: string; parentFrameId?: string }>): void {
+  reconcile(
+    tabId: number,
+    frames: ReadonlyArray<{ frameId: string; loaderId: string; parentFrameId?: string; sessionId?: SessionId }>,
+  ): void {
     // A new document in the main frame drops every ref of the tab as a document change, even though
     // its child frames come back with new frame IDs.
     const main = frames.find(f => !f.parentFrameId);
@@ -196,9 +199,13 @@ export class RefRegistry {
       }
       this.#mainLoader.set(tabId, { frameId: main.frameId, loaderId: main.loaderId });
     }
-    const current = new Map(frames.map(f => [f.frameId, f.loaderId]));
-    this.#markStale(r => r.tabId === tabId && !current.has(r.frameId), 'frame-detached');
-    this.#markStale(r => r.tabId === tabId && current.get(r.frameId) !== r.loaderId, 'document');
+    const current = new Map(frames.map(f => [f.frameId, f]));
+    // A frame may move between debugger sessions. Backend node IDs are scoped to their original session.
+    this.#markStale(
+      r => r.tabId === tabId && (!current.has(r.frameId) || current.get(r.frameId)?.sessionId !== r.sessionId),
+      'frame-detached',
+    );
+    this.#markStale(r => r.tabId === tabId && current.get(r.frameId)?.loaderId !== r.loaderId, 'document');
   }
 
   /** A frame committed a new document. */
@@ -299,7 +306,7 @@ export function lookupRef(registry: RefRegistry, known: KnownSet, ref: string, t
       record.stale === 'document'
         ? 'its frame has loaded a new document'
         : record.stale === 'frame-detached'
-          ? 'its frame is gone'
+          ? 'its frame or debugger session changed'
           : 'the debugger detached from its tab';
     throw new LayerError(code, `Ref ${ref} is no longer valid: ${what}`);
   }

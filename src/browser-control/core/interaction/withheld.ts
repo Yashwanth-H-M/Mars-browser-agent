@@ -19,6 +19,7 @@ export async function sendWithheld(
   const { attachment, probe } = tab;
   if (!attachment || !probe) return false;
   const frames = await attachment.topology.frames();
+  if (!frames.length) return false;
   const armed = await Promise.all(
     frames.map(f =>
       probe.callGlobal(f, 'armBlockGuard', kind, BLOCK_MS).then(
@@ -28,7 +29,7 @@ export async function sendWithheld(
     ),
   );
   try {
-    if (!armed.every(Boolean)) return false;
+    if (tab.attachment !== attachment || attachment.detached || !armed.every(Boolean)) return false;
     await send();
     return true;
   } finally {

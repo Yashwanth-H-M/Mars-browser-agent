@@ -172,14 +172,31 @@ export function toModelMessages(branch: Entry[], options: ContextOptions): Model
       // An empty reply (aborted before any text) is not sent: providers refuse empty assistant messages.
       if (content.length) push({ role: 'assistant', content } as ModelMessage);
     } else {
+      // Only shorten a coalesced read while its full, identical result still precedes it after compaction.
+      const sharedReadOf = (e.result as { sharedReadOf?: string } | undefined)?.sharedReadOf;
+      const previous = out.at(-1);
       const content: ToolPart[] = m.parts
         .filter((p): p is Extract<MessagePart, { type: 'tool-result' }> => p.type === 'tool-result')
-        .map(p => ({
-          type: 'tool-result',
-          toolCallId: p.toolCallId,
-          toolName: p.toolName,
-          output: p.isError ? { type: 'error-text', value: p.text } : { type: 'text', value: p.text },
-        }));
+        .map(p => {
+          let value = p.text;
+          if (sharedReadOf && !p.isError && value.length > 128 && !elided.has(e.id) && previous?.role === 'tool') {
+            const index = previous.content.findIndex(
+              part =>
+                part.type === 'tool-result' &&
+                part.toolCallId === sharedReadOf &&
+                part.toolName === p.toolName &&
+                part.output.type === 'text' &&
+                part.output.value === p.text,
+            );
+            if (index >= 0) value = `Same observation as tool result ${index + 1} in this batch.`;
+          }
+          return {
+            type: 'tool-result',
+            toolCallId: p.toolCallId,
+            toolName: p.toolName,
+            output: p.isError ? { type: 'error-text', value } : { type: 'text', value },
+          };
+        });
       if (content.length) push({ role: 'tool', content } as ModelMessage);
       images.push(
         ...userParts(

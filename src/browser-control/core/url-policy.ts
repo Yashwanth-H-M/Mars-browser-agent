@@ -2,6 +2,8 @@
 // unchanged in its rules: schemes that are always blocked, then a deny list and an allow list of domains or exact URLs.
 // Product sessions add a list of blocked sites, matched with siteOf.
 import { siteOf } from './site';
+import { LayerError } from '../protocol/errors';
+import type { FrameRecord } from './ports';
 
 export interface UrlPolicy {
   allow: string[];
@@ -109,4 +111,33 @@ export function hasLists(policy: UrlPolicy): boolean {
 /** The most restrictive combination: a URL passes only if every policy allows it. */
 export function combinePolicies(policies: UrlPolicy[]): (url: string) => boolean {
   return url => policies.every(p => allows(p, url)) && isUrlAllowed(url, [], []);
+}
+
+/** Descendants inherit an explicit site block, even when their own host is allowed. */
+export function blockedFrames(frames: readonly FrameRecord[], blocked?: readonly string[]): Set<string> {
+  const denied = new Set<string>();
+  if (!blocked?.length) return denied;
+  const children = new Map<string, string[]>();
+  for (const frame of frames) {
+    if (isBlockedSite(frame.url, blocked)) denied.add(frame.frameId);
+    if (frame.parentFrameId) {
+      const ids = children.get(frame.parentFrameId) ?? [];
+      ids.push(frame.frameId);
+      children.set(frame.parentFrameId, ids);
+    }
+  }
+  // Set iteration also visits newly added children, once per frame.
+  for (const id of denied) for (const child of children.get(id) ?? []) denied.add(child);
+  return denied;
+}
+
+/** A screenshot or a page-wide input has no safe per-frame boundary. */
+export function checkFrameScope(frames: readonly FrameRecord[], blocked?: readonly string[], frameId?: string) {
+  if (!blocked?.length) return;
+  const denied = blockedFrames(frames, blocked);
+  if (frameId === undefined ? denied.size > 0 : denied.has(frameId))
+    throw new LayerError(
+      'URL_NOT_ALLOWED',
+      'A blocked site is embedded here. This operation cannot access its content.',
+    );
 }

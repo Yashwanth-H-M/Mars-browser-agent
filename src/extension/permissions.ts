@@ -5,6 +5,7 @@ import type { WriteDecision, WriteQuestion } from '@src/browser-control';
 import { decideWrite, siteRulesStorage } from '@src/store/settings';
 import type { SiteRuleEntry } from '@src/store/settings';
 import type { PermissionMode } from '@src/store/types';
+import { needsSiteReview, UPGRADE_KEY, type UpgradeRecord } from '@src/store/legacy';
 
 export class Permissions {
   #rules: Record<string, SiteRuleEntry> = {};
@@ -28,7 +29,13 @@ export class Permissions {
   }
 
   async ready(): Promise<void> {
-    this.#set(await siteRulesStorage.get());
+    // Read the durable policy and migration state together on every browser entry, including cold starts.
+    const stored = await chrome.storage.local.get([UPGRADE_KEY, 'firewall-settings', 'nb.siteRules']);
+    if ('firewall-settings' in stored)
+      throw new Error('Site access migration is incomplete. Wait for setup to finish before retrying.');
+    if (needsSiteReview(stored[UPGRADE_KEY] as UpgradeRecord | undefined))
+      throw new Error('Browser tasks are paused. Review your previous site restrictions in Settings → Permissions.');
+    this.#set((stored['nb.siteRules'] as Record<string, SiteRuleEntry> | undefined) ?? {});
   }
 
   blockedSites(): string[] {

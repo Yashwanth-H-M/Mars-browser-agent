@@ -4,6 +4,8 @@ import { IDBFactory } from 'fake-indexeddb';
 import old from '../../../fixtures/upgrade/old-storage.json';
 import { closeDb, deleteShortcut, listShortcuts, saveShortcut, setPinned } from '@src/store';
 import type { ProviderConfig, UpgradeRecord } from '@src/store';
+import { Permissions } from '../permissions';
+import { acceptReplacementRules } from '@src/store/legacy';
 import {
   favoritesToMove,
   moveBlockedSites,
@@ -256,10 +258,11 @@ describe('the move', () => {
     expect(await listShortcuts()).toEqual(shortcuts);
   });
 
-  it('keeps the old "Help improve Nanobrowser" switch, which was on unless turned off', async () => {
+  it('migrates analytics only for explicit consent', async () => {
     for (const [setting, expected] of [
       [{ enabled: true, anonymousUserId: 'x' }, true],
-      [undefined, true],
+      [undefined, false],
+      [{ enabled: 'true' }, false],
       [{ enabled: false }, false],
     ] as const) {
       const storage: Record<string, unknown> = { ...old, 'analytics-settings': setting };
@@ -273,7 +276,7 @@ describe('the move', () => {
     }
   });
 
-  it('keeps what the user set up in this version', async () => {
+  it('keeps existing settings except where an older block is stricter', async () => {
     const mine: ProviderConfig = { id: 'mine', kind: 'openai', name: 'Mine', models: [{ name: 'gpt-6-luna' }] };
     const { data } = fakeLocal({
       ...old,
@@ -286,10 +289,7 @@ describe('the move', () => {
     expect((data['nb.providers'] as ProviderConfig[])[0]).toEqual(mine);
     expect(data['nb.keys']).toEqual({ mine: 'sk-mine', anthropic: 'sk-newer' });
     expect(data['nb.settings']).toEqual({ defaultModel: { providerId: 'mine', model: 'gpt-6-luna' } });
-    expect((data['nb.siteRules'] as Record<string, unknown>)['bank.example.com']).toEqual({
-      rule: 'ask',
-      setAt: 'before',
-    });
+    expect((data['nb.siteRules'] as Record<string, unknown>)['bank.example.com']).toMatchObject({ rule: 'block' });
   });
 
   it('finishes a run that stopped after the shortcuts, keeping what the user changed since', async () => {
@@ -333,4 +333,51 @@ describe('the move', () => {
     expect(data).toEqual({ 'nb.settings': { onboarded: true } });
     expect(area.set).not.toHaveBeenCalled();
   });
+});
+
+describe('site access after migration', () => {
+  it.each([{ allowList: ['safe.test'] }, { denyList: ['*.private.test'] }, { denyList: ['private.test/account'] }])(
+    'holds browser access through dismissal and worker restart for %j',
+    async legacy => {
+      const { data } = fakeLocal({
+        'firewall-settings': { enabled: true, ...legacy },
+        'nb.siteRules': { 'keep.test': { rule: 'block', setAt: 'old' } },
+      });
+      await upgradeFromOldVersion();
+      await expect(new Permissions().ready()).rejects.toThrow(/Permissions/);
+      const record = data['nb.upgrade'] as UpgradeRecord;
+      data['nb.upgrade'] = { ...record, dismissed: true };
+      await upgradeFromOldVersion();
+      await expect(new Permissions().ready()).rejects.toThrow(/Permissions/);
+      await expect(acceptReplacementRules(record.at, {})).rejects.toThrow();
+      await expect(new Permissions().ready()).rejects.toThrow(/Permissions/);
+      await acceptReplacementRules(record.at, data['nb.siteRules'] as Record<string, unknown>);
+      const resumed = new Permissions();
+      await resumed.ready();
+      expect(resumed.blockedSites()).toEqual(['keep.test']);
+    },
+  );
+  it('keeps compatible blocks and never replaces a deny with an existing grant', async () => {
+    fakeLocal({
+      'firewall-settings': { enabled: true, denyList: ['private.test'] },
+      'nb.siteRules': {
+        'private.test': { rule: 'allow', setAt: 'before' },
+        'keep.test': { rule: 'block', setAt: 'old' },
+      },
+    });
+    await upgradeFromOldVersion();
+    const p = new Permissions();
+    await p.ready();
+    expect(p.blockedSites().sort()).toEqual(['keep.test', 'private.test']);
+  });
+});
+
+it('holds a pending migration and a previously dismissed legacy record without requiring unrelated fresh installs to review', async () => {
+  const { data } = fakeLocal({ 'firewall-settings': { allowList: ['only.test'] } });
+  await expect(new Permissions().ready()).rejects.toThrow(/migration/);
+  delete data['firewall-settings'];
+  data['nb.upgrade'] = { at: 'old', allowList: false, skippedSites: 0, blockedSites: 1, dismissed: true };
+  await expect(new Permissions().ready()).rejects.toThrow(/Permissions/);
+  delete data['nb.upgrade'];
+  await expect(new Permissions().ready()).resolves.toBeUndefined();
 });

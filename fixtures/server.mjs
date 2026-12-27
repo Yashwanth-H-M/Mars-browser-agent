@@ -1,6 +1,6 @@
 // Fixture server for the browser control layer. node:http only.
 //
-// It listens on every loopback address, so the same pages answer on three sites:
+// These sites resolve to the two explicit loopback listeners.
 //   http://localhost:8787   the main site
 //   http://127.0.0.1:8787   a second site: frames from it are cross-site, and it plays the denied site
 //   http://[::1]:8787       a third site, for frames nested two deep across sites
@@ -31,8 +31,6 @@
 //                                 failures are queued
 //   GET  /__posthog/events        the events it received, oldest first
 //   POST /__posthog/reset         clears them; { fail: n } makes the next n events fail
-//   GET  /__live/keys             provider keys from this process's environment, only when NB_LIVE=1 (for the
-//                                 live provider check; keys are never written to a file)
 import { createServer } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
 import { extname, join, normalize, resolve } from 'node:path';
@@ -83,7 +81,6 @@ function send(res, status, body, headers = {}) {
   res.writeHead(status, {
     'content-type': typeof body === 'object' && !Buffer.isBuffer(body) ? TYPES['.json'] : TYPES['.html'],
     'cache-control': 'no-store',
-    'access-control-allow-origin': '*',
     ...headers,
   });
   res.end(payload);
@@ -102,8 +99,17 @@ async function serveStatic(res, path) {
   }
 }
 
-async function handle(req, res) {
-  const url = new URL(req.url, `http://${req.headers.host}`);
+export const LOOPBACK = Object.freeze(['127.0.0.1', '::1']);
+
+export async function handle(req, res) {
+  const { host, origin } = req.headers;
+  const port = req.socket.localPort;
+  const hosts = [`localhost:${port}`, `127.0.0.1:${port}`, `[::1]:${port}`];
+  if (!hosts.includes(host) || (origin !== undefined && !hosts.some(h => origin === `http://${h}`))) {
+    return send(res, 403, 'Forbidden');
+  }
+  if (origin) res.setHeader('access-control-allow-origin', origin);
+  const url = new URL(req.url, `http://${host}`);
   const path = url.pathname;
 
   if (req.method === 'OPTIONS') return send(res, 204, '');
@@ -146,16 +152,6 @@ async function handle(req, res) {
       posthog.events.length = 0;
       posthog.fail = Number(body.fail ?? 0);
       return send(res, 200, { ok: true });
-    }
-    if (path === '/__live/keys') {
-      if (process.env.NB_LIVE !== '1') return send(res, 403, { error: 'set NB_LIVE=1' });
-      const env = process.env;
-      return send(res, 200, {
-        anthropic: env.ANTHROPIC_API_KEY,
-        openai: env.OPENAI_API_KEY,
-        gemini: env.GEMINI_API_KEY ?? env.GOOGLE_GENERATIVE_AI_API_KEY,
-        openrouter: env.OPENROUTER_API_KEY,
-      });
     }
     return send(res, 404, { error: 'unknown endpoint' });
   }
@@ -301,7 +297,6 @@ async function handleLlm(req, res, path) {
   res.writeHead(200, {
     'content-type': 'text/event-stream',
     'cache-control': 'no-store',
-    'access-control-allow-origin': '*',
   });
   const chunk = (delta, finish = null, usage) =>
     `data: ${JSON.stringify({
@@ -350,7 +345,7 @@ function escapeHtml(s) {
   return s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 }
 
-export function startServer(port = PORT) {
+function listen(port, host) {
   const server = createServer((req, res) => {
     handle(req, res).catch(error => {
       console.error(error);
@@ -359,12 +354,26 @@ export function startServer(port = PORT) {
   });
   return new Promise((resolveServer, reject) => {
     server.once('error', reject);
-    // '::' with dual-stack answers on localhost, 127.0.0.1 and [::1].
-    server.listen({ port, host: '::', ipv6Only: false }, () => resolveServer(server));
+    server.listen({ port, host }, () => resolveServer(server));
   });
+}
+
+export async function startServer(port = PORT) {
+  const primary = await listen(port, LOOPBACK[0]);
+  try {
+    const secondary = await listen(primary.address().port, LOOPBACK[1]);
+    primary.once('close', () => secondary.close());
+  } catch (error) {
+    if (!['EADDRNOTAVAIL', 'EAFNOSUPPORT'].includes(error.code)) {
+      primary.close();
+      throw error;
+    }
+    console.warn('IPv6 loopback unavailable. IPv6 fixtures are disabled.');
+  }
+  return primary;
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   await startServer();
-  console.log(`Fixture server on http://localhost:${PORT} (also http://127.0.0.1:${PORT} and http://[::1]:${PORT})`);
+  console.log(`Fixture server on http://127.0.0.1:${PORT}`);
 }

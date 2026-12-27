@@ -130,6 +130,49 @@ export function toolsForRun(options: {
   );
 }
 
+type Field = { description?: string; properties?: Record<string, Field>; anyOf?: Field[] };
+
+/** Factor identical browser field help once per run. Keep validation and tool-specific safety guidance inline. */
+export function modelToolContext(system: string, tools: AgentTool[]) {
+  const groups = new Map<string, Field[]>();
+  const collect = (path: string, field?: Field) => {
+    if (!field?.description) return;
+    const line = `- ${path} — ${field.description}`;
+    const fields = groups.get(line) ?? [];
+    fields.push(field);
+    groups.set(line, fields);
+  };
+  const prepared = tools.map(tool => {
+    if (tool.source !== 'layer') return tool;
+    const parameters = structuredClone(tool.parameters) as Field;
+    const props = parameters.properties ?? {};
+    collect('tabId', props.tabId);
+    collect('intent', props.intent);
+    collect('expect', props.expect);
+    for (const [key, field] of Object.entries(props.expect?.properties ?? {})) collect(`expect.${key}`, field);
+    for (const target of props.target?.anyOf ?? []) {
+      if (!target.properties?.role) continue;
+      for (const key of ['role', 'name', 'text', 'label', 'nth']) collect(`target.${key}`, target.properties[key]);
+    }
+    return { ...tool, parameters };
+  });
+  const help: string[] = [];
+  for (const [line, fields] of groups) {
+    if (fields.length < 2) continue;
+    help.push(line);
+    for (const field of fields) delete field.description;
+  }
+  if (help.length)
+    system +=
+      '\n\n## Shared browser fields\nUse only fields defined by each tool. Its own descriptions take precedence.\n' +
+      help.join('\n');
+  return { system, tools: prepared };
+}
+
+export function fixedPromptChars(system: string, tools: AgentTool[]): number {
+  return system.length + JSON.stringify(tools.map(t => [t.name, t.description, t.parameters])).length;
+}
+
 /** The kind of a call, for the execution policy. `tabs select` is ordered as a mutation. */
 export function kindOf(tool: string, args: Record<string, unknown>): ToolKind {
   if (tool === 'done' || tool === 'ask_user') return 'control';

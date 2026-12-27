@@ -189,7 +189,8 @@ export interface ProbeApi {
   contextOf(container: Element, target: Element): { inside: boolean; text: string; shown: string };
   setNativeValue(el: Element, value: string): string;
   fileInputFacts(el: Element): FileInputFacts;
-  fileChunk(el: Element, key: string, chunk: string): number;
+  fileChunk(el: Element, key: string, chunk: string, offset: number): number;
+  discardFiles(el: Element, keys: string[]): void;
   setFiles(el: Element, specs: Array<{ key: string; name: string; mimeType: string }>): FileInfo[];
   fileList(el: Element): FileInfo[];
 }
@@ -214,7 +215,12 @@ export function probeMain(): void {
 
   let mutationCount = 0;
   /** File bytes for `upload`, as base64 chunks by key, until the files are built. */
-  const fileChunks = new Map<string, string[]>();
+  const fileChunks = new Map<string, { chunks: string[]; size: number; timer: ReturnType<typeof setTimeout> }>();
+  const dropFile = (key: string) => {
+    const file = fileChunks.get(key);
+    if (file) clearTimeout(file.timer);
+    fileChunks.delete(key);
+  };
   try {
     new MutationObserver(records => {
       mutationCount += records.length;
@@ -370,7 +376,7 @@ export function probeMain(): void {
    * parts of their host.
    */
   const NESTED_CONTROL =
-    'a[href], button, input:not([type=hidden]), select, textarea, summary, iframe, frame, object, embed, [role=button], [role=link], [role=checkbox], [role=radio], [role=switch], [role=tab], [role=menuitem], [role=menuitemcheckbox], [role=menuitemradio], [role=option]';
+    'a[href], button, input:not([type=hidden]), select, textarea, summary, [contenteditable]:not([contenteditable=false]), [role=textbox], [role=combobox], iframe, frame, object, embed, [role=button], [role=link], [role=checkbox], [role=radio], [role=switch], [role=tab], [role=menuitem], [role=menuitemcheckbox], [role=menuitemradio], [role=option]';
   /**
    * A form's own property or attribute. A control named `action`, `method`, `target` or `elements` shadows the
    * property of that name on its form (`form.action` is then the control), so they are read through the prototype.
@@ -509,6 +515,7 @@ export function probeMain(): void {
       if (!el || el !== root.host) break;
       el = root.activeElement ?? el;
     }
+    while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
     return el;
   };
 
@@ -599,18 +606,7 @@ export function probeMain(): void {
         name: el.getAttribute('name') ?? '',
         id: el.id,
         multiple: tag === 'select' && (el as HTMLSelectElement).multiple,
-        focused: (() => {
-          let a: Element | null = document.activeElement;
-          while (a && a.shadowRoot && a.shadowRoot.activeElement) a = a.shadowRoot.activeElement;
-          // Closed roots hide their active element from shadowRoot; compare through the target's own root too.
-          const own = el.getRootNode() as Document | ShadowRoot;
-          const direct = a === el || own.activeElement === el;
-          if (direct) return true;
-          if (a && el.contains(a)) return true;
-          const elContainer = editorContainerOf(el);
-          const aContainer = editorContainerOf(a);
-          return Boolean(elContainer && aContainer && (elContainer === aContainer || elContainer.contains(a)));
-        })(),
+        focused: deepActiveElement(rootsOf(el)) === el,
       };
     },
 
@@ -670,11 +666,18 @@ export function probeMain(): void {
     },
 
     /** Holds one base64 chunk of a file: a large file arrives in several calls. */
-    fileChunk(_el: Element, key: string, chunk: string) {
-      const chunks = fileChunks.get(key) ?? [];
+    fileChunk(_el: Element, key: string, chunk: string, offset: number) {
+      const previous = offset === 0 ? undefined : fileChunks.get(key);
+      dropFile(key);
+      if (offset !== (previous?.size ?? 0)) throw new Error('Incomplete file transfer');
+      const chunks = previous?.chunks ?? [];
       chunks.push(chunk);
-      fileChunks.set(key, chunks);
-      return chunks.reduce((n, c) => n + c.length, 0);
+      const size = offset + chunk.length;
+      fileChunks.set(key, { chunks, size, timer: setTimeout(() => dropFile(key), 60000) });
+      return size;
+    },
+    discardFiles(_el: Element, keys: string[]) {
+      for (const key of keys) dropFile(key);
     },
 
     /**
@@ -685,8 +688,10 @@ export function probeMain(): void {
       const input = el as HTMLInputElement;
       const transfer = new DataTransfer();
       for (const spec of specs) {
-        const binary = atob((fileChunks.get(spec.key) ?? []).join(''));
-        fileChunks.delete(spec.key);
+        const staged = fileChunks.get(spec.key);
+        if (!staged) throw new Error('Missing file transfer');
+        dropFile(spec.key);
+        const binary = atob(staged.chunks.join(''));
         const bytes = new Uint8Array(binary.length);
         for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
         transfer.items.add(new File([bytes], spec.name, { type: spec.mimeType }));
@@ -1072,81 +1077,6 @@ export function probeMain(): void {
 
     /** The hit rule: whether a hit-test result counts as a hit on the target. */
     hitAccepts(target: Element, hit: Node) {
-      // 1. Code editors and composite editor components (Monaco, CodeMirror, Ace):
-      // The visual lines, scrollable elements, gutters and overlays are the visual presentation of the editor.
-      const hitEl = hit.nodeType === 1 ? (hit as Element) : hit.parentElement;
-      if (hitEl) {
-        // Ace Editor: gutters, content, cursor, and text-input all share the .ace_editor container
-        const isTargetAce = Boolean(
-          target.closest('[class*="ace_"]') ||
-          target.closest('.ace_editor') ||
-          target.matches('.ace_editor') ||
-          (target as any).env?.editor,
-        );
-        const isHitAce = Boolean(
-          hitEl.closest('[class*="ace_"]') ||
-          hitEl.closest('.ace_editor') ||
-          hitEl.matches('.ace_editor') ||
-          (hitEl as any).env?.editor,
-        );
-        if (isTargetAce && isHitAce) {
-          return { accepted: true, kind: 'inside' as const };
-        }
-
-        // Monaco Editor: lines, scrollable elements, margin overlays, and inputarea share .monaco-editor
-        const isTargetMonaco = Boolean(
-          target.closest('[class*="monaco-"]') || target.closest('.monaco-editor') || target.matches('.monaco-editor'),
-        );
-        const isHitMonaco = Boolean(
-          hitEl.closest('[class*="monaco-"]') || hitEl.closest('.monaco-editor') || hitEl.matches('.monaco-editor'),
-        );
-        if (isTargetMonaco && isHitMonaco) {
-          return { accepted: true, kind: 'inside' as const };
-        }
-
-        // CodeMirror Editor
-        const isTargetCm = Boolean(
-          target.closest('[class*="CodeMirror"], [class*="cm-"]') || target.closest('.CodeMirror, .cm-editor'),
-        );
-        const isHitCm = Boolean(
-          hitEl.closest('[class*="CodeMirror"], [class*="cm-"]') || hitEl.closest('.CodeMirror, .cm-editor'),
-        );
-        if (isTargetCm && isHitCm) {
-          return { accepted: true, kind: 'inside' as const };
-        }
-
-        // Generic code editor containers
-        const targetContainer = editorContainerOf(target);
-        const hitContainer = editorContainerOf(hitEl);
-        if (
-          targetContainer &&
-          (targetContainer === hitContainer ||
-            (hitContainer && (targetContainer.contains(hitContainer) || hitContainer.contains(targetContainer))) ||
-            targetContainer.contains(hitEl))
-        ) {
-          return { accepted: true, kind: 'inside' as const };
-        }
-      }
-
-      // 2. Custom text entry and editor wrappers:
-      // When target is an input/textarea/editable element, clicking within the same editor/field container
-      // (except on separate buttons/links) delegates focus to the input.
-      const isTextEntry =
-        target.tagName === 'TEXTAREA' ||
-        target.tagName === 'INPUT' ||
-        (target as HTMLElement).isContentEditable === true ||
-        target.getAttribute('role') === 'textbox';
-      if (isTextEntry && hitEl) {
-        const commonWrapper = target.closest(
-          '[class*="editor" i], [class*="Editor" i], [class*="input" i], [class*="field" i], [class*="code" i], [class*="Code" i], form, section, main, article',
-        );
-        if (commonWrapper && commonWrapper.contains(hitEl)) {
-          if (!hitEl.matches('button, a[href], [role="button"], [role="link"]')) {
-            return { accepted: true, kind: 'inside' as const };
-          }
-        }
-      }
-
       // A hit inside the target is accepted unless it is on a separate control inside it: that control would take
       // the click, and nobody classified it.
       let nested: Element | null = null;
@@ -1156,9 +1086,8 @@ export function probeMain(): void {
         }
         if (n.nodeType === 1) {
           const el = n as Element;
-          if (!nested && el.matches(NESTED_CONTROL) && !(el as HTMLElement).isContentEditable) nested = el;
+          if (!nested && el.matches(NESTED_CONTROL)) nested = el;
         }
-        if (n.parentNode instanceof ShadowRoot) nested = null;
       }
       // A label whose control is the target activates it, unless the hit is on interactive content in the label.
       for (let n: Node | null = hit; n; n = composedParent(n)) {
@@ -1168,29 +1097,10 @@ export function probeMain(): void {
           if ((el as HTMLLabelElement).control === target) return { accepted: true, kind: 'label' as const };
           break;
         }
-        if (
-          target.tagName === 'INPUT' &&
-          ((target as HTMLInputElement).type === 'radio' || (target as HTMLInputElement).type === 'checkbox')
-        ) {
-          if (el.contains(target) && el !== (target.ownerDocument || document).body) {
-            return { accepted: true, kind: 'label' as const };
-          }
-        }
-        if (el.matches(INTERACTIVE)) break;
+        if (el.matches(INTERACTIVE) || el.matches(NESTED_CONTROL)) break;
       }
       for (let n: Node | null = target; n; n = composedParent(n)) {
-        if (n === hit) {
-          // If the hit element is an ancestor container (like a clickable card, row, button, or link containing the target),
-          // clicking this point activates the container or bubbles to it. Accept it as a valid container hit!
-          if (
-            hit.nodeType === 1 &&
-            hit !== (hit.ownerDocument || document).body &&
-            hit !== (hit.ownerDocument || document).documentElement
-          ) {
-            return { accepted: true, kind: 'inside' as const };
-          }
-          return { accepted: false, kind: 'ancestor' as const };
-        }
+        if (n === hit) return { accepted: false, kind: 'ancestor' as const };
       }
       return { accepted: false, kind: 'other' as const };
     },
@@ -1206,36 +1116,9 @@ export function probeMain(): void {
     armGuard(target: Element, mode: 'pointer' | 'text', lifetimeMs = 4000, unfocused = false) {
       guard?.remove();
       const roots = rootsOf(target);
-      const targetContainer = editorContainerOf(target);
-      // The document guard's target is the body: no focused element at all also counts as the body.
+      // No descendant inherits text authority, including when the guard starts on the body.
       const accepts = (hit: Element | null) =>
-        hit === target ||
-        (hit !== null && target.contains(hit)) ||
-        (hit !== null &&
-          hit.contains(target) &&
-          hit !== (hit.ownerDocument || document).body &&
-          hit !== (hit.ownerDocument || document).documentElement) ||
-        (hit !== null &&
-          targetContainer !== null &&
-          (targetContainer === editorContainerOf(hit) || targetContainer.contains(hit))) ||
-        (hit !== null &&
-          Boolean(
-            (target.closest('[class*="ace_"]') || target.closest('.ace_editor') || target.matches('.ace_editor')) &&
-            (hit.closest('[class*="ace_"]') || hit.closest('.ace_editor') || hit.matches('.ace_editor')),
-          )) ||
-        (hit !== null &&
-          Boolean(
-            (target.closest('[class*="monaco-"]') ||
-              target.closest('.monaco-editor') ||
-              target.matches('.monaco-editor')) &&
-            (hit.closest('[class*="monaco-"]') || hit.closest('.monaco-editor') || hit.matches('.monaco-editor')),
-          )) ||
-        (hit !== null &&
-          Boolean(
-            (target.closest('[class*="CodeMirror"], [class*="cm-"]') || target.closest('.CodeMirror, .cm-editor')) &&
-            (hit.closest('[class*="CodeMirror"], [class*="cm-"]') || hit.closest('.CodeMirror, .cm-editor')),
-          )) ||
-        (unfocused && (!hit || hit === document.documentElement));
+        hit === target || (unfocused && (!hit || hit === document.documentElement));
       const report: GuardReport =
         mode === 'text'
           ? { verdict: 'none', hit: '', seen: [], accepted: 0, strayKeyups: 0 }

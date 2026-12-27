@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { ToolContext } from '../controller';
+import { assertJudged, confirmGate, type GateInput } from '../interaction/gate';
+import { handleDialog } from '../tools/dialog';
 import type { FormFacts } from '../../probe';
 import { classify, enterSubmits } from '../interaction/classify';
 
@@ -33,6 +36,106 @@ const enter = (facts: Partial<FormFacts>) =>
     role: 'textbox',
     facts: { ...plain, tag: 'input', type: 'text', field: true, ...facts },
   }).category;
+
+describe('unknown activation authority', () => {
+  function setup() {
+    const url = 'https://example.test/';
+    const frame = { url } as GateInput['frame'];
+    const input: GateInput & { mode: 'activate' } = {
+      action: 'click',
+      mode: 'activate',
+      objectId: 'b',
+      role: 'button',
+      frame,
+      name: 'Archivieren',
+      description: 'button Archivieren',
+    };
+    const facts = { ...plain };
+    const tab = {
+      tabId: 1,
+      secrets: new Set(),
+      pending: [],
+      actionSeq: 0,
+      dialog: { type: 'confirm', message: 'Archivieren?', hasBrowserHandler: true },
+      probe: {
+        call: async (_frame: unknown, _node: unknown, method: string) =>
+          method === 'formFacts' ? facts : facts.isLink ? { kind: 'link', url: url + 'docs', method: 'GET' } : null,
+      },
+    };
+    const confirm = vi.fn(async () => 'decline');
+    const dispatch = vi.fn();
+    const decideWrite = vi.fn(async () => ({ decision: 'ask', canRemember: false }));
+    const ctx = {
+      tab: () => tab,
+      session: {
+        handover: true,
+        confirmPolicy: 'sensitive',
+        config: { confirmTimeoutMs: 1000 },
+        decideWrite,
+        rememberedSubmitOrigins: new Set([new URL(url).origin]),
+      },
+      controller: { host: { tabs: { get: async () => ({ url }) }, prompt: { confirm } }, audit: () => {} },
+      attach: async () => ({
+        cdp: {
+          on: () => () => {},
+          send: async () => {
+            dispatch();
+            throw new Error('synthetic dispatch');
+          },
+        },
+      }),
+    } as unknown as ToolContext;
+    const click = async () => {
+      const gate = await confirmGate(ctx, input);
+      await assertJudged(ctx, input, gate, 'click');
+      dispatch();
+      return gate;
+    };
+    return { input, ctx, facts, dispatch, confirm, decideWrite, click };
+  }
+  it('does not dispatch an unrecognized localized control without a one-time approval', async () => {
+    const s = setup();
+    const result = await s.click().catch(e => e);
+    expect(s.dispatch).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ code: 'USER_DECLINED' });
+    expect(s.confirm).toHaveBeenCalledWith(
+      expect.objectContaining({ canRemember: false, category: 'action' }),
+      expect.anything(),
+    );
+    s.confirm.mockResolvedValue('approve');
+    const gate = await s.click();
+    expect(gate).toMatchObject({ prompted: true, allowedBy: 'user' });
+    expect(s.dispatch).toHaveBeenCalledTimes(1);
+    await expect(assertJudged(s.ctx, { ...s.input, name: 'Anderes Ziel' }, gate, 'click')).rejects.toMatchObject({
+      code: 'TARGET_CHANGED',
+    });
+  });
+  it('keeps an observed web link routine but rechecks its conversion to a button', async () => {
+    const s = setup();
+    Object.assign(s.input, { name: 'Docs', role: 'link' });
+    Object.assign(s.facts, { tag: 'a', isLink: true });
+    const gate = await s.click();
+    expect(s.confirm).not.toHaveBeenCalled();
+    expect(s.dispatch).toHaveBeenCalledTimes(1);
+    Object.assign(s.facts, plain);
+    await expect(assertJudged(s.ctx, s.input, gate, 'click')).rejects.toMatchObject({ code: 'TARGET_CHANGED' });
+  });
+  it('keeps classified submissions under the host policy and hands off payment', async () => {
+    const s = setup();
+    s.input.name = 'Publish';
+    await expect(s.click()).rejects.toMatchObject({ code: 'USER_DECLINED' });
+    expect(s.decideWrite).toHaveBeenCalledTimes(1);
+    s.input.name = 'Pay now';
+    await expect(s.click()).rejects.toMatchObject({ code: 'USER_STEP' });
+    expect(s.dispatch).not.toHaveBeenCalled();
+  });
+  it('leaves accepting a page confirmation to the user before sending any browser command', async () => {
+    const s = setup();
+    const result = await handleDialog(s.ctx, { accept: true, observe: 'none' }).catch(e => e);
+    expect(s.dispatch).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ code: 'USER_STEP' });
+  });
+});
 
 describe('sensitivity classifier', () => {
   it('classifies payment, deletion and submission vocabulary, pay first', () => {

@@ -1,13 +1,15 @@
 import 'fake-indexeddb/auto';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { ScriptedModel, resolveProfile } from '@src/llm';
 import type { ScriptedReply } from '@src/llm';
 import { activeBranch, appendEntry, createConversation } from '@src/store/conversations';
 import { closeDb } from '@src/store/db';
+import { EMPTY_GUARDS } from '@src/store/types';
+import { RunWriter, storedResult } from '../records';
 import { AgentLoop } from '../loop';
 import type { LoopOptions } from '../loop';
-import { clearsDebt, createsDebt } from '../completion';
+import { clearsDebt, createsDebt, pageCheck } from '../completion';
 import { toolsForRun } from '../tools';
 import { FakeHost, FakeLayer, failed, ok, receipt } from '../testing/fake-layer';
 
@@ -30,9 +32,28 @@ const doneCall = (outcome: string, id: string, summary = 'Summary.') => ({
   toolCalls: [call('done', { outcome, summary }, id)],
 });
 
-async function run(script: ScriptedReply[], layer: FakeLayer, extra: Partial<LoopOptions> = {}) {
+async function run(
+  script: ScriptedReply[],
+  layer: FakeLayer,
+  extra: Partial<LoopOptions> = {},
+  prior?: { tool: string; result: ReturnType<typeof ok> },
+) {
   const c = await createConversation({ mode: 'ask' });
   await appendEntry(c.id, { type: 'message', message: { role: 'user', parts: [{ type: 'text', text: 'Task' }] } });
+  if (prior) {
+    await new RunWriter(c.id, 'previous').toolResult(
+      'first',
+      prior.tool,
+      prior.result.text,
+      !prior.result.ok,
+      storedResult(prior.result),
+    );
+  } else if (extra.restore) {
+    await new RunWriter(c.id, 'previous').toolResult('first', 'click', 'interrupted', true, {
+      ok: false,
+      error: { code: 'INTERRUPTED', delivered: 'unknown' },
+    });
+  }
   const scripted = new ScriptedModel(script);
   const loop = new AgentLoop({
     conversationId: c.id,
@@ -94,13 +115,21 @@ describe('what creates and clears debt', () => {
     expect(createsDebt(tool, result)).toBe(debt);
   });
 
-  it('is cleared by a read of the tab, a newer page state or a page condition, never by time alone', () => {
+  it('keeps an unspecified effect open across unrelated observations and other actions', () => {
     const item = { toolCallId: 'a', tabId: 1, state: 'open' as const, label: 'click', rev: 3 };
-    expect(clearsDebt('snapshot', ok('s', { page: page(4, 'full') }), item)).toBe(true);
-    expect(clearsDebt('scroll', effect(4), item)).toBe(true);
+    for (const read of ['read', 'snapshot', 'find', 'screenshot'])
+      expect(clearsDebt(read, ok('unrelated', { page: page(4, 'full') }), item)).toBe(false);
+    expect(
+      clearsDebt(
+        'set',
+        ok('other field', { page: page(4), receipt: receipt({ postcondition: { status: 'met' } }) }),
+        item,
+      ),
+    ).toBe(false);
+    expect(clearsDebt('scroll', effect(4), item)).toBe(false);
     expect(clearsDebt('scroll', effect(3), item)).toBe(false);
     expect(clearsDebt('wait', ok('w', { data: { met: 'text' } }), item)).toBe(false);
-    expect(clearsDebt('wait', ok('w', { page: page(4, 'full'), data: { met: 'text' } }), item)).toBe(true);
+    expect(clearsDebt('wait', ok('w', { page: page(4, 'full'), data: { met: 'text' } }), item)).toBe(false);
     expect(clearsDebt('wait', ok('w', { data: { met: 'time' } }), item)).toBe(false);
     expect(clearsDebt('snapshot', failed('MODAL_PENDING'), item)).toBe(false);
     expect(clearsDebt('snapshot', ok('s', { page: { ...page(4, 'full'), tabId: 2 } }), item)).toBe(false);
@@ -108,20 +137,179 @@ describe('what creates and clears debt', () => {
 });
 
 describe('done and verification debt', () => {
-  it('refuses done(success) while debt is left, and accepts it after a read', async () => {
-    const layer = new FakeLayer({ click: () => noEffect, snapshot: () => ok('s', { page: page(4, 'full') }) });
+  it.each(['unmet', 'not_checked', 'met'] as const)(
+    'ties completion to the actual field readback (%s)',
+    async status => {
+      const layer = new FakeLayer({
+        set: () => ok('field', { receipt: receipt({ postcondition: { status } }), page: page(3) }),
+        snapshot: () => ok('unrelated change', { page: page(4, 'full') }),
+      });
+      const { end, texts } = await run(
+        [
+          { toolCalls: [call('set', { target: { ref: 'e1' }, value: 'Draft' }, 'edit')] },
+          { toolCalls: [call('snapshot', {}, 'snap')] },
+          doneCall('success', 'finish'),
+          doneCall('partial', 'fallback'),
+        ],
+        layer,
+      );
+      if (status === 'met') expect(end.outcome).toBe('success');
+      else {
+        expect(texts.finish).toMatch(/^refused:.*field/i);
+        expect(end.outcome).toBe('partial');
+        expect(end.summary).toContain('not verified');
+      }
+      expect(layer.calls.filter(c => c.tool === 'set')).toHaveLength(1);
+    },
+  );
+  it.each(['resumed', 'live'])('allows inspection but blocks replay after an uncertain %s action', async mode => {
+    const layer = new FakeLayer({
+      click: () => ok('unknown', { receipt: receipt({ dispatched: 'unknown' }), page: page(2) }),
+      snapshot: () => ok('unrelated', { page: page(3, 'full') }),
+    });
+    const edit = (id: string) => ({ toolCalls: [call('click', { target: { ref: 'a1' } }, id)] });
     const { end, texts } = await run(
       [
-        { toolCalls: [call('click', { target: { ref: 'a1' } }, 'c')] },
-        doneCall('success', 'd1'),
+        ...(mode === 'live' ? [edit('first')] : []),
+        { toolCalls: [call('snapshot', {}, 'look')] },
+        edit('again'),
+        doneCall('success', 'd'),
+        doneCall('partial', 'p'),
+      ],
+      layer,
+      mode === 'live' ? {} : { restore: { guards: EMPTY_GUARDS, debt: [] } },
+    );
+    expect(layer.calls.filter(c => c.tool === 'click')).toHaveLength(mode === 'live' ? 1 : 0);
+    expect(texts.again).toContain('refused');
+    expect(end.outcome).toBe('partial');
+    expect(end.summary).toContain('delivery unknown');
+  });
+
+  it.each(['set', 'fill_form'])(
+    'restores field verification from the %s journal before a follow-up click',
+    async tool => {
+      for (const status of ['unmet', 'met'] as const) {
+        const field = receipt({ postcondition: { status } });
+        const result = ok('field result', {
+          page: page(2),
+          ...(tool === 'set' ? { receipt: field } : { data: { receipts: [field] } }),
+        });
+        const layer = new FakeLayer({
+          snapshot: () => ok('unrelated update', { page: page(3, 'full') }),
+          click: () => effect(4),
+        });
+        const { end, texts } = await run(
+          [
+            { toolCalls: [call('snapshot', {}, 'look')] },
+            { toolCalls: [call('click', { target: { ref: 'a1' } }, 'next')] },
+            doneCall('success', 'done'),
+            doneCall('partial', 'fallback'),
+          ],
+          layer,
+          { restore: { guards: EMPTY_GUARDS, debt: [] } },
+          { tool, result },
+        );
+        expect(layer.calls.filter(c => c.tool === 'click')).toHaveLength(status === 'met' ? 1 : 0);
+        expect(end.outcome).toBe(status === 'met' ? 'success' : 'partial');
+        if (status === 'unmet') expect(texts.next).toMatch(/^refused:.*field/);
+      }
+    },
+  );
+
+  it('honors Stop while recording intent, before dispatch', async () => {
+    const controller = new AbortController();
+    const layer = new FakeLayer({ click: () => effect(3) });
+    const intent = RunWriter.prototype.intent;
+    const spy = vi.spyOn(RunWriter.prototype, 'intent').mockImplementationOnce(async function (
+      this: RunWriter,
+      ...args
+    ) {
+      const saved = await intent.apply(this, args);
+      controller.abort();
+      return saved;
+    });
+    try {
+      const { end } = await run([{ toolCalls: [call('click', { target: { ref: 'a1' } }, 'c')] }], layer, {
+        signal: controller.signal,
+      });
+      expect(end.status).toBe('stopped');
+      expect(layer.calls.some(c => c.tool === 'click')).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('keeps explicit proof bound to the page and predicate across journal serialization', async () => {
+    const check = { text: 'Draft ready', textGone: 'Saving' };
+    const proof = await pageCheck(check, 'https://x/');
+    const saved = JSON.stringify({
+      toolCallId: 'c',
+      tabId: 1,
+      state: 'open',
+      label: 'click',
+      rev: 3,
+      pageCheck: proof,
+    });
+    expect(saved).not.toContain('Draft ready');
+    const debt = JSON.parse(saved);
+    const wait = ok('w', { page: page(4), data: { met: 'text' } });
+    expect(clearsDebt('wait', wait, debt, await pageCheck(check, 'https://other.test/'))).toBe(false);
+    expect(clearsDebt('wait', wait, debt, await pageCheck({ text: check.text }, 'https://x/'))).toBe(false);
+    expect(clearsDebt('wait', wait, debt, proof)).toBe(true);
+    expect(clearsDebt('click', effect(5), debt)).toBe(false);
+  });
+
+  it('requires a matching page check after an unmet expectation, even after a snapshot or a different wait', async () => {
+    const layer = new FakeLayer({
+      click: () => ok('c', { receipt: receipt({ postcondition: { status: 'unmet' } }), page: page(3) }),
+      snapshot: () => ok('s', { page: page(4, 'full') }),
+      wait: args => ok('w', { data: { met: 'text ' + args.text }, page: page(5, 'none') }),
+    });
+    const expectPage = { text: 'Draft ready' };
+    const { end, texts } = await run(
+      [
+        { toolCalls: [call('click', { target: { ref: 'a1' }, expect: expectPage }, 'c')] },
         { toolCalls: [call('snapshot', {}, 's')] },
-        doneCall('success', 'd2'),
+        { toolCalls: [call('wait', { text: 'Menu' }, 'w')] },
+        doneCall('success', 'premature'),
+        { toolCalls: [call('wait', expectPage, 'proof')] },
+        doneCall('success', 'verified'),
       ],
       layer,
     );
-    expect(texts.d1).toMatch(/^refused: you have not seen the result of this action: click/);
-    expect(end).toMatchObject({ status: 'done', outcome: 'success' });
+    expect(texts.premature).toMatch(/^refused:.*wait/);
+    expect(texts.verified).toMatch(/^done/);
+    expect(end.outcome).toBe('success');
+    expect(layer.calls.filter(c => c.tool === 'click')).toHaveLength(1);
   });
+  it.each(['click', 'drag', 'scroll'])(
+    'distinguishes ordinary inspection from unverified %s after a same-tab read',
+    async tool => {
+      const layer = new FakeLayer({
+        [tool]: () => noEffect,
+        snapshot: () => ok('different part of the page', { page: page(4, 'full') }),
+      });
+      const target = { ref: 'a1' };
+      const input =
+        tool === 'drag' ? { from: target, to: { ref: 'a2' } } : tool === 'scroll' ? { direction: 'down' } : { target };
+      const { end, texts, loop } = await run(
+        [
+          { toolCalls: [call(tool, input, 'a')] },
+          { toolCalls: [call('snapshot', {}, 'look')] },
+          doneCall('success', 'claim'),
+          doneCall('partial', 'fallback'),
+        ],
+        layer,
+      );
+      expect(layer.calls.filter(c => c.tool === tool)).toHaveLength(1);
+      expect(end.outcome).toBe(tool === 'scroll' ? 'success' : 'partial');
+      if (tool !== 'scroll') {
+        expect(texts.claim).toMatch(/^refused/);
+        expect(end.summary).toContain('not verified');
+        expect(loop.debt).toHaveLength(1);
+      }
+    },
+  );
 
   it('ends as partial after two refusals in a row', async () => {
     const layer = new FakeLayer({ click: () => noEffect });
@@ -133,7 +321,9 @@ describe('done and verification debt', () => {
       ],
       layer,
     );
-    expect(end).toMatchObject({ status: 'done', outcome: 'partial', summary: 'I think it worked.' });
+    expect(end).toMatchObject({ status: 'done', outcome: 'partial' });
+    expect(end.summary).toContain('not verified');
+    expect(end.summary).not.toContain('I think it worked.');
   });
 
   it('refuses to close a tab with debt', async () => {
@@ -219,7 +409,8 @@ describe('guards', () => {
     );
     expect(texts.b).toMatch(/had no effect 2 times/);
     expect(scripted.calls.at(-1)!.tools.map(t => t.name)).toEqual(['done']);
-    expect(end).toMatchObject({ status: 'done', outcome: 'partial', summary: 'The button did nothing.' });
+    expect(end).toMatchObject({ status: 'done', outcome: 'partial' });
+    expect(end.summary).toContain('The button did nothing.');
   });
 
   it('stops after five errors in a row; a salvage call with no done fails the run', async () => {
@@ -278,3 +469,50 @@ describe('the hand-over', () => {
     expect(texts.c).toMatch(/hand-over: the user cancelled the step/);
   });
 });
+
+it.each(['unverified', 'awaiting-check', 'verified', 'legacy'])(
+  'verifies a form without resubmitting (%s)',
+  async scenario => {
+    const check = { text: 'Draft received' };
+    const field = receipt({ action: 'set', postcondition: { status: 'met' } });
+    const activation = receipt({
+      reachedTarget: true,
+      postcondition: { status: scenario === 'awaiting-check' ? 'unmet' : 'met' },
+    });
+    const result = ok('form', {
+      page: page(3),
+      ...(scenario === 'legacy' ? {} : { receipt: activation }),
+      data: {
+        receipts: [field, activation],
+        submitted: scenario === 'verified' || scenario === 'legacy',
+        ...(scenario === 'legacy' ? {} : { submission: scenario }),
+      },
+    });
+    const layer = new FakeLayer({
+      fill_form: () => result,
+      snapshot: () => ok('other change', { page: page(4, 'full') }),
+      wait: () => ok('wait', { data: { met: 'text' }, page: page(5) }),
+      click: () => effect(4),
+    });
+    const blocked = scenario === 'unverified' || scenario === 'legacy';
+    const input = { fields: [{ target: { ref: 'a1' }, value: 'draft' }], submit: { ref: 'a2' }, expect: check };
+    const { end, texts } = await run(
+      [
+        ...(scenario === 'legacy' ? [] : [{ toolCalls: [call('fill_form', input, 'submit')] }]),
+        { toolCalls: [call('snapshot', {}, 'read')] },
+        ...(scenario === 'awaiting-check' ? [doneCall('success', 'early')] : []),
+        { toolCalls: [call('wait', check, 'check')] },
+        ...(blocked ? [{ toolCalls: [call('click', { target: { ref: 'a2' } }, 'again')] }] : []),
+        doneCall('success', 'finish'),
+        doneCall('partial', 'partial'),
+      ],
+      layer,
+      scenario === 'legacy' ? { restore: { guards: EMPTY_GUARDS, debt: [] } } : {},
+      scenario === 'legacy' ? { tool: 'fill_form', result } : undefined,
+    );
+    expect(end.outcome).toBe(blocked ? 'partial' : 'success');
+    if (scenario === 'awaiting-check') expect(texts.early).toMatch(/^refused/);
+    expect(layer.calls.filter(c => c.tool === 'fill_form')).toHaveLength(scenario === 'legacy' ? 0 : 1);
+    expect(layer.calls.filter(c => c.tool === 'click')).toHaveLength(0);
+  },
+);

@@ -3,8 +3,8 @@ import { providerFetch } from './destination';
 // worker command.
 import { CHAT_COMPLETIONS_KINDS, createModel, DEFAULT_BASE_URLS, openAICompatibleBaseUrl } from './providers';
 import type { CreateModelOptions, ModelSpec } from './providers';
-import { isOriginRefused } from './errors';
-import { refusesImages, refusesReasoning, streamTurn } from './stream';
+import { isOriginRefused, providerErrorMessage, retryAfterMs } from './errors';
+import { streamTurn } from './stream';
 import type { TurnRequest, TurnResult } from './stream';
 import type { LearntFacts } from './profiles';
 import { NOT_CHAT } from './catalogue';
@@ -110,7 +110,7 @@ export async function testConnection(
     signal?.throwIfAborted();
     return response;
   };
-  const refused = (r: TurnResult) => !!r.error && refusesReasoning(r.error.status, r.error.message);
+  const refused = (r: TurnResult) => r.refused?.reasoning === true;
 
   // The effort probe: Low, then Medium, then High, to the first accepted. "Reasons: no" only when all are refused,
   // since a model can refuse one level and take another; reasoning tokens in an accepted reply mean it reasons.
@@ -148,7 +148,7 @@ export async function testConnection(
         },
       ],
     });
-    if (r.error && refusesImages(r.error.status, r.error.message)) tested.vision = false;
+    if (r.refused?.images) tested.vision = false;
     else if (!r.error) tested.vision = true;
   }
 
@@ -179,7 +179,7 @@ function hiddenEntry(name: string, m: ListEntry): boolean {
   return deprecated || unusable || NOT_CHAT.test(name);
 }
 
-/** The models a provider lists, split into the likely and the hidden. Throws with the server's message when the request fails. */
+/** The models a provider lists, split into the likely and the hidden. Reports a safe status on failure. */
 export async function listModels(
   spec: Pick<ModelSpec, 'kind' | 'apiKey' | 'baseUrl'>,
   fetchFn: typeof fetch = fetch,
@@ -194,11 +194,8 @@ export async function listModels(
       throw Object.assign(new Error(`Could not reach ${new URL(url).host}`), { originRefused: isOriginRefused(error) });
     }
     if (!response.ok) {
-      // The provider's own reason when its body has one (`{ error: { message } }`), else the status line.
-      const body = (await response.json().catch(() => null)) as { error?: { message?: unknown } } | null;
-      const detail = typeof body?.error?.message === 'string' ? body.error.message : response.statusText;
-      const reason = spec.apiKey ? detail.replaceAll(spec.apiKey, '[redacted]') : detail;
-      throw Object.assign(new Error(`${response.status} ${reason}`.trim()), {
+      const reason = providerErrorMessage(response.status, retryAfterMs(response));
+      throw Object.assign(new Error(reason), {
         status: response.status,
         originRefused: response.status === 403,
       });

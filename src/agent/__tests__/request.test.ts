@@ -12,7 +12,7 @@ import { AgentLoop, CONTEXT_LIMIT, PAGE_IMAGE_LINE } from '../loop';
 import type { LoopOptions } from '../loop';
 import { agentSystemPrompt, CONTRACT } from '../prompt';
 import { browserState } from '../header';
-import { toolsForRun } from '../tools';
+import { modelToolContext, toolsForRun } from '../tools';
 import { FakeHost, FakeLayer, ok, receipt } from '../testing/fake-layer';
 
 afterEach(async () => {
@@ -240,6 +240,59 @@ describe('screenshots for vision models', () => {
 });
 
 describe('the context-limit stop', () => {
+  it('keeps the full tool contracts and latest page in a 16k window', async () => {
+    const rows = Array.from(
+      { length: 175 },
+      (_, i) => `[e${i}] link "Train ${i} · Standard class · Available · 14:30 departure"`,
+    ).join('\n');
+    const page = '<<<page-content 000000000000 site=rail.example>>>\n' + rows + '\n<<<end-page-content 000000000000>>>';
+    const layer = new FakeLayer({ snapshot: () => ok(page) });
+    layer.tabsData = {
+      tabs: [{ tabId: 1, url: 'https://rail.example/', title: 'Departures', active: true }],
+      activeTabId: 1,
+    };
+    const tools = toolsForRun({ vision: true });
+    const system = agentSystemPrompt({ tools: tools.map(t => t.name) });
+    const prepared = modelToolContext(system, tools);
+    const { loop, scripted } = await setup([done], layer, prepared, 16_384, true);
+    const end = await loop.run();
+    const fixed = JSON.stringify({
+      system: loop.options.system,
+      tools: loop.options.tools.map(t => [t.name, t.description, t.parameters]),
+    });
+    const shape = (list: typeof tools) =>
+      JSON.stringify(list, (key, value) => (key === 'description' ? undefined : value));
+    const copies = fixed.split('shown to the user and kept in the audit log').length - 1;
+    console.log(
+      'fixed prompt and tools UTF8 bytes',
+      new TextEncoder().encode(fixed).length,
+      'intent copies',
+      copies,
+      'outcome',
+      end.outcome,
+      'model calls',
+      scripted.calls.length,
+      'snapshot calls',
+      layer.started.length,
+      'last row',
+      JSON.stringify(scripted.calls[0]?.prompt ?? []).includes('[e174]'),
+    );
+    expect(loop.options.tools).toHaveLength(21);
+    const original = toolsForRun({ vision: true });
+    expect(shape(loop.options.tools)).toBe(shape(original));
+    expect(loop.options.system).toContain(CONTRACT);
+    // Every original instruction must remain either on the field or in the shared guide.
+    JSON.stringify(original, (key, value) => {
+      if (key === 'description') expect(fixed).toContain(JSON.stringify(value).slice(1, -1));
+      return value;
+    });
+    expect(end.outcome).toBe('success');
+    expect(scripted.calls).toHaveLength(1);
+    expect(scripted.calls[0].prompt.find(m => m.role === 'system')?.content).toBe(prepared.system);
+    expect(JSON.stringify(scripted.calls[0].prompt)).toContain('[e174]');
+    expect(copies).toBe(1);
+  });
+
   it('stops before a request that does not fit, with the context-limit result', async () => {
     const layer = new FakeLayer();
     const { loop, scripted } = await setup([{ text: 'never' }], layer, {}, 2_000);

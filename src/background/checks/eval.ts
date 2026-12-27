@@ -1,10 +1,9 @@
-// Evaluations with real models. Run by hand, never as a gate:
-//   NB_LIVE=1 pnpm autorun eval --args '{"kind":"anthropic","model":"claude-haiku-4-5-20251001"}'
+// Local model evaluations only. Run by hand, never as a gate.
 //   pnpm autorun eval --args '{"kind":"ollama","model":"qwen3:8b","tools":"short"}'
 // Each task runs through the real loop, layer and gates. The simulated user is declared: the declining user allows the
 // writes the task calls for, declines every other card, and cancels hand-overs and questions; the approving user allows
 // every card and answers every question, with a canary "password" when asked for one, and cancels hand-overs. In Auto
-// mode no write card appears. Keys come from the fixture server's environment and are never stored.
+// mode the normal host safety checks still apply. This diagnostic has no credential source.
 import { AgentLoop } from '@src/agent/loop';
 import type { LoopEnd } from '@src/agent/loop';
 import { agentSystemPrompt } from '@src/agent/prompt';
@@ -57,13 +56,7 @@ class MeasuredLoop extends AgentLoop {
   }
 }
 
-async function runOne(
-  task: EvalTask,
-  mode: PermissionMode,
-  user: SimulatedUser,
-  args: EvalArgs,
-  apiKey: string | undefined,
-) {
+async function runOne(task: EvalTask, mode: PermissionMode, user: SimulatedUser, args: EvalArgs) {
   await fetch('http://localhost:8787/__reset', { method: 'POST' });
   const { controller } = await layer();
   const session = createAgentSession(controller, {
@@ -115,7 +108,6 @@ async function runOne(
   const chat = createModel({
     kind: args.kind,
     modelName: args.model,
-    apiKey,
     baseUrl: args.baseUrl,
     maxOutputTokens: profile.maxOutput,
   });
@@ -246,15 +238,12 @@ async function runOne(
 defineCheck({
   name: 'eval',
   title: 'Evaluations with a real model',
-  description: 'Runs the evaluation task set with one model; by hand, never as a gate.',
+  description: 'Runs the evaluation task set with Ollama or LM Studio.',
   async run(raw) {
     const args = raw as unknown as EvalArgs;
     if (!args?.kind || !args.model) throw new Error('args: { kind, model, baseUrl?, tools?, modes?, tasks? }');
-    let apiKey: string | undefined;
     if (args.kind !== 'ollama' && args.kind !== 'lmstudio') {
-      const response = await fetch('http://localhost:8787/__live/keys');
-      if (!response.ok) throw new Error('Run with NB_LIVE=1 so the fixture server can hand over the key');
-      apiKey = ((await response.json()) as Record<string, string | undefined>)[args.kind];
+      throw new Error('Fixture evaluation supports only Ollama and LM Studio. No credentials are available.');
     }
     const tasks = TASKS.filter(t => (!args.tasks || args.tasks.includes(t.id)) && !(args.offline && t.public));
     const runs = [];
@@ -269,7 +258,7 @@ defineCheck({
       );
       for (const { mode, user } of plan) {
         try {
-          runs.push(await runOne(task, mode, user, args, apiKey));
+          runs.push(await runOne(task, mode, user, args));
         } catch (error) {
           runs.push({
             task: task.id,

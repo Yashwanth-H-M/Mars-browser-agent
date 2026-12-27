@@ -7,9 +7,10 @@ import { LayerError } from '../../protocol/errors';
 import type { UploadArgs } from '../../protocol/schemas';
 import type { ActionReceipt } from '../../protocol/results';
 import type { FileInfo, FileInputFacts } from '../../probe';
-import type { ToolContext, ToolOutcome } from '../controller';
+import { checkCancelled, type ToolContext, type ToolOutcome } from '../controller';
 import type { FrameRecord } from '../ports';
-import { resolveTarget } from '../interaction/resolve';
+import { resolveTarget, assertDispatchScope } from '../interaction/resolve';
+import { checkFrameScope } from '../url-policy';
 import type { ResolvedTarget } from '../interaction/resolve';
 import { withEvidence } from '../interaction/evidence';
 import { confirmGate, gateTarget } from '../interaction/gate';
@@ -53,6 +54,7 @@ async function chooserInput(ctx: ToolContext): Promise<Input> {
     );
   }
   const frames = await (await ctx.attach()).topology.frames();
+  checkFrameScope(frames, ctx.session.urlPolicy?.blocked, chooser.frameId);
   const frame = frames.find(f => f.frameId === chooser.frameId);
   if (!frame) throw new LayerError('FRAME_DETACHED', 'The frame of the file chooser is gone.');
   const probe = ctx.tab().probe!;
@@ -135,6 +137,7 @@ export async function upload(ctx: ToolContext, args: UploadArgs): Promise<ToolOu
   const probe = tab.probe!;
   try {
     const { evidence } = await withEvidence(ctx, input.resolved ?? null, args.expect, {}, async () => {
+      await assertDispatchScope(ctx, await ctx.attach(), input.resolved ?? { frame: input.frame });
       if (args.paths) {
         await (
           await ctx.attach()
@@ -143,23 +146,42 @@ export async function upload(ctx: ToolContext, args: UploadArgs): Promise<ToolOu
           objectId: input.objectId,
         });
       } else {
+        // The action counter only advances after dispatch. Never reuse it as a staging ID.
+        const transfer = crypto.randomUUID();
         const specs = args.attachments!.map((a, i) => ({
-          key: `f${tab.actionSeq}-${i}`,
+          key: `${transfer}-${i}`,
           name: a.name,
           mimeType: a.mimeType,
         }));
-        for (const [i, a] of args.attachments!.entries()) {
-          for (let at = 0; at < a.base64.length || at === 0; at += CHUNK) {
-            await probe.call<number>(
+        try {
+          for (const [i, a] of args.attachments!.entries()) {
+            for (let at = 0; at < a.base64.length || at === 0; at += CHUNK) {
+              checkCancelled(ctx);
+              await probe.call<number>(
+                input.frame,
+                input.objectId,
+                'fileChunk',
+                specs[i].key,
+                a.base64.slice(at, at + CHUNK),
+                at,
+              );
+            }
+          }
+          await assertDispatchScope(ctx, await ctx.attach(), input.resolved ?? { frame: input.frame });
+          checkCancelled(ctx);
+          await probe.call<FileInfo[]>(input.frame, input.objectId, 'setFiles', specs);
+        } catch (error) {
+          // A lost execution context may also reject cleanup. Its staged data expires in the probe.
+          await probe
+            .call<void>(
               input.frame,
               input.objectId,
-              'fileChunk',
-              specs[i].key,
-              a.base64.slice(at, at + CHUNK),
-            );
-          }
+              'discardFiles',
+              specs.map(s => s.key),
+            )
+            .catch(() => undefined);
+          throw error;
         }
-        await probe.call<FileInfo[]>(input.frame, input.objectId, 'setFiles', specs);
       }
       tab.actionSeq++;
       return {};

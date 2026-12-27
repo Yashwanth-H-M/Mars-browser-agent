@@ -1,10 +1,12 @@
 import 'fake-indexeddb/auto';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import { ScriptedModel, resolveProfile } from '@src/llm';
 import type { ScriptedReply } from '@src/llm';
-import { activeBranch, appendEntry, createConversation } from '@src/store/conversations';
+import { activeBranch, appendEntry, createConversation, getRun, putRun } from '@src/store/conversations';
 import { closeDb } from '@src/store/db';
+import { EMPTY_GUARDS, ZERO_USAGE } from '@src/store/types';
+import type { DebtEntry } from '../completion';
 import type { EntryOf } from '@src/store/types';
 import { AgentLoop } from '../loop';
 import type { LoopOptions } from '../loop';
@@ -96,6 +98,28 @@ describe('the loop', () => {
     ]);
     const last = branch.at(-1) as EntryOf<'message'>;
     expect(last.message.parts[0]).toEqual({ type: 'text', text: 'All done.' });
+  });
+
+  it.each(['lmstudio', 'openai'] as const)('applies cloud pacing only to the cloud route for %s', async kind => {
+    const { loop, scripted, layer } = await setup([{ toolCalls: [call('snapshot', {}, 'r')] }, done()]);
+    const chat = scripted.chat({ kind, modelName: 'model' });
+    // Keep the scripted transport but exercise the route as an installed adapter.
+    Object.defineProperty(chat.model, 'provider', { value: kind });
+    loop.options.model.chat = chat;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_760_000_000_000);
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const end = await loop.run();
+      expect(end.outcome).toBe('success');
+      expect(scripted.calls).toHaveLength(2);
+      expect(layer.started).toEqual(['snapshot']);
+      const waits = timers.mock.calls.filter(([, delay]) => delay === 1200).length;
+      console.log(kind, 'scheduled pacing ms', waits * 1200, 'requests', scripted.calls.length);
+      expect(waits).toBe(kind === 'lmstudio' ? 0 : 1);
+    } finally {
+      timers.mockRestore();
+      clock.mockRestore();
+    }
   });
 
   it('stores when the run began with each reply, for the activity block', async () => {
@@ -280,6 +304,75 @@ describe('the loop', () => {
     expect((await results(c.id)).b).toMatch(/^aborted/);
   });
 
+  it('retains a pending requirement across interruption and accepts proof without another write', async () => {
+    const abort = new AbortController();
+    const page = { tabId: 1, url: 'https://x/', title: 'X', rev: 3, changed: 'diff' as const };
+    const check = { text: 'Draft ready' };
+    const click = { toolCalls: [call('click', { target: { ref: 'a1' }, expect: check }, 'edit')] };
+    const layer = new FakeLayer({
+      click: () => ok('result', { receipt: receipt({ postcondition: { status: 'unmet' } }), page }),
+      wait: () => ok('result', { data: { met: 'text Draft ready' }, page: { ...page, rev: 4 } }),
+    });
+    const { c, loop } = await setup([click], layer, {
+      signal: abort.signal,
+      turnCap: 6,
+      emit: event => {
+        if (event.type === 'tool_execution_end') abort.abort();
+      },
+    });
+    const goalId = (await activeBranch(c.id))[0].id;
+    await putRun({
+      conversationId: c.id,
+      runId: 'r1',
+      leafEntryId: goalId,
+      status: 'running',
+      steering: [],
+      turns: 0,
+      usage: ZERO_USAGE,
+      debt: [],
+      guards: EMPTY_GUARDS,
+      tabs: [1],
+      startedAt: '',
+      updatedAt: '',
+    });
+    await loop.run();
+    const saved = (await getRun(c.id))!;
+    expect(saved.debt).toMatchObject([{ toolCallId: 'edit', pageCheck: expect.any(String) }]);
+    expect(saved.progress).toMatchObject({ goalId, remaining: 5, pending: 1 });
+    expect(JSON.stringify(saved.progress)).not.toContain(check.text);
+    const next = new ScriptedModel([
+      { toolCalls: [call('click', click.toolCalls[0].input, 'duplicate')] },
+      { toolCalls: [call('wait', check, 'proof')] },
+      done(),
+    ]);
+    const resumed = new AgentLoop({
+      ...loop.options,
+      model: { ...loop.options.model, chat: next.chat() },
+      signal: new AbortController().signal,
+      restore: { guards: saved.guards, debt: saved.debt as DebtEntry[], progress: saved.progress },
+      emit: () => {},
+    });
+    const end = await resumed.run();
+    expect((await results(c.id)).duplicate).toContain('refused');
+    expect(layer.calls.filter(c => c.tool === 'click')).toHaveLength(1);
+    expect(end.outcome).toBe('success');
+    expect((await getRun(c.id))?.progress).toMatchObject({ goalId, remaining: 2, pending: 0, verified: 1 });
+  });
+
+  it('keeps a final-turn correction in the same verified run and budget', async () => {
+    const queue: string[] = [];
+    const { loop, scripted } = await setup([done('first'), done('second')], new FakeLayer(), {
+      emit: event => {
+        if (event.type === 'turn_start' && !queue.length && event.turn === 1) queue.push('Use metric units');
+      },
+      takeSteering: () => queue.splice(0),
+    });
+    loop.hasSteering = () => queue.length > 0;
+    const end = await loop.run();
+    expect(end.turns).toBe(2);
+    expect(JSON.stringify(scripted.calls[1].prompt)).toContain('Use metric units');
+  });
+
   it('skips the rest of the batch when the user sent a message, and delivers it next turn', async () => {
     const queue: string[] = [];
     const layer = new FakeLayer({
@@ -454,17 +547,38 @@ describe('a page prompt dialog left open by a call', () => {
   });
 });
 it('coalesces repeated snapshot reads while keeping both receipts', async () => {
-  const { loop, layer, c } = await setup([
-    { toolCalls: [call('snapshot', {}, 'a'), call('snapshot', {}, 'b')] },
-    done(),
-  ]);
+  const page = Array.from({ length: 80 }, (_, i) => `[r${i}] link "Route ${i} · 09:30 departure · Standard fare"`).join(
+    '\n',
+  );
+  const { loop, layer, c, scripted } = await setup(
+    [{ toolCalls: [call('snapshot', {}, 'a'), call('snapshot', {}, 'b')] }, done()],
+    new FakeLayer({ snapshot: () => ok(page) }),
+  );
   const end = await loop.run();
   const output = await results(c.id);
-  console.log('Duplicate read fixture', layer.started.join(','), Object.keys(output), end.outcome);
   expect(end.outcome).toBe('success');
-  expect(output.a).toBeTruthy();
+  expect(output.a).toBe(page);
   expect(output.b).toBe(output.a);
   expect(layer.started).toEqual(['snapshot']);
+  expect(scripted.calls).toHaveLength(2);
+  const resultsSent = scripted.calls[1].prompt.find(m => m.role === 'tool')?.content as Array<{
+    toolCallId: string;
+    output: { value: string };
+  }>;
+  expect(resultsSent.map(p => p.toolCallId)).toEqual(['a', 'b']);
+  expect(resultsSent[0].output.value).toBe(page);
+  console.log(
+    'Snapshot prompt UTF-8 bytes',
+    scripted.calls.map(c => new TextEncoder().encode(JSON.stringify(c.prompt)).length),
+    'full copies',
+    resultsSent.filter(p => p.output.value === page).length,
+  );
+  expect(resultsSent[1].output.value).toBe('Same observation as tool result 1 in this batch.');
+  // Compaction can remove just the first copy. The second must then carry the full observation.
+  const first = (await activeBranch(c.id)).find(e => e.type === 'message' && e.message.role === 'tool')!;
+  await appendEntry(c.id, { type: 'context_edit', targetId: first.id, replacement: '[elided]' });
+  const rebuilt = (await loop.prepareRequest()).messages.find(m => m.role === 'tool');
+  expect(rebuilt?.content).toMatchObject([{ output: { value: '[elided]' } }, { output: { value: page } }]);
 });
 it('replans from a fresh snapshot after a stale read and never fires its queued write', async () => {
   const layer = new FakeLayer({

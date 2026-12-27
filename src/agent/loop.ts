@@ -2,10 +2,20 @@
 // hooks. The worker owns the run; Chrome is reached through the ports.
 import { cutText, siteOf } from '@src/browser-control';
 import type { Result, UserStepDetails } from '@src/browser-control';
-import { requestOutputLimit, streamTurn } from '@src/llm';
+import { requestOutputLimit, streamTurn, waitForModelDelay } from '@src/llm';
+import { defaults } from '@src/llm/catalogue';
 import type { ModelMessage, ToolCallRequest, TurnResult } from '@src/llm';
 import { activeBranch, appendEntry, getEntries, newId, putEntry } from '@src/store/conversations';
-import type { Entry, EntryOf, GuardState, MessagePart, PermissionMode, RunStatus, Usage } from '@src/store/types';
+import type {
+  Entry,
+  EntryOf,
+  GoalProgress,
+  GuardState,
+  MessagePart,
+  PermissionMode,
+  RunStatus,
+  Usage,
+} from '@src/store/types';
 import { addUsage, ZERO_USAGE } from '@src/store/types';
 import type { AgentEvent, ToolRow } from '@src/ui/protocol';
 import { contextChars, toModelMessages } from './context';
@@ -13,7 +23,16 @@ import { browserState } from './header';
 import { assistantDisplay, userDisplay } from './display';
 import type { HostPort, LayerPort } from './ports';
 import { note, RunWriter, storedResult } from './records';
-import { clearsDebt, createsDebt, debtLabel, refusal, unverifiedLines } from './completion';
+import {
+  clearsDebt,
+  createsDebt,
+  debtLabel,
+  fieldUnverified,
+  pageCheck,
+  refusal,
+  unprovenSubmit,
+  unverifiedLines,
+} from './completion';
 import type { DebtEntry } from './completion';
 import { Guards } from './guards';
 import { contextThreshold, elisionChunk, hardLimit, planElision } from './elision';
@@ -21,7 +40,7 @@ import { runCompaction, runShorten } from './compaction';
 import { attachmentBytes, attachmentParts, readAttachment } from './attachments';
 import { learnFrom, turnEffort } from './run';
 import type { ResolvedModel } from './run';
-import { allTools, DONE_TOOL, kindOf, PAGE_ACTIONS } from './tools';
+import { allTools, DONE_TOOL, fixedPromptChars, kindOf, PAGE_ACTIONS } from './tools';
 import type { AgentTool, ToolKind } from './tools';
 
 /** Every tool result is capped; a cut keeps a boundary's end marker. */
@@ -73,7 +92,7 @@ export interface LoopOptions {
   now?: () => Date;
   timeZone?: string;
   /** A run continued after Continue or Resume keeps the debt and guard state it had. */
-  restore?: { debt: DebtEntry[]; guards: GuardState };
+  restore?: { debt: DebtEntry[]; guards: GuardState; progress?: GoalProgress };
   /** Messages the user sent while the run worked, taken once each. */
   takeSteering?: () => string[];
   /** Makes a small thumbnail of a screenshot for the activity block; none when absent. */
@@ -106,6 +125,8 @@ export interface CallOutcome {
   isError: boolean;
   /** The layer's result, for layer tools that ran. */
   result?: Result;
+  /** Another call in this batch already performed this exact read. */
+  sharedReadOf?: string;
   skipped?: boolean;
   /** `done` ended the run. */
   done?: { outcome: 'success' | 'partial' | 'failed'; summary: string };
@@ -189,8 +210,17 @@ export class AgentLoop {
   #guardStop: { reason: string; guard: 'errors' | 'no_effect' } | null = null;
   /** Some page action reached the page in this run: a plain-text ending then needs done. */
   #mutated = false;
-  #plainEndings = 0;
-  #doneRefusals = 0;
+  readonly #goal: GoalProgress;
+  readonly #limit: number;
+
+  get progress(): GoalProgress {
+    return {
+      ...this.#goal,
+      acted: this.#mutated,
+      remaining: Math.max(0, this.#limit - this.#turns),
+      pending: this.#debt.length,
+    };
+  }
   /** The session's current tab, as the header last read it. */
   #activeTab: number | null = null;
   /** Until this turn the ratio is not applied: the cooldown after a compaction. */
@@ -210,10 +240,29 @@ export class AgentLoop {
     return this.#debt;
   }
 
+  readonly #fixedChars: number;
+
   constructor(readonly options: LoopOptions) {
+    this.#fixedChars = fixedPromptChars(options.system, options.tools);
     this.writer = new RunWriter(options.conversationId, options.runId);
     this.guards = new Guards(options.restore?.guards);
-    if (options.restore) this.#debt = options.restore.debt.map(d => ({ ...d }));
+    const previous = options.restore?.progress;
+    this.#limit = Math.min(options.turnCap, previous?.remaining ?? options.turnCap);
+    this.#goal = previous
+      ? structuredClone(previous)
+      : {
+          version: 1,
+          goalId: null,
+          verified: 0,
+          pending: 0,
+          sources: [],
+          remaining: this.#limit,
+          acted: false,
+        };
+    if (options.restore) {
+      this.#debt = options.restore.debt.map(d => ({ ...d }));
+      this.#mutated = this.#goal.acted || this.#debt.length > 0;
+    }
     this.#toolNames = new Set(options.tools.map(t => t.name));
   }
 
@@ -276,11 +325,6 @@ export class AgentLoop {
     return this.#window ?? this.options.model.profile.contextWindow;
   }
 
-  #fixedChars(): number {
-    const { system, tools } = this.options;
-    return system.length + JSON.stringify(tools.map(t => [t.name, t.description, t.parameters])).length;
-  }
-
   /** Step 3: shorten the recent part. True when it changed something. */
   async shorten(): Promise<boolean> {
     const { model } = this.options;
@@ -288,7 +332,7 @@ export class AgentLoop {
       conversationId: this.options.conversationId,
       model,
       window: this.window,
-      fixedChars: this.#fixedChars(),
+      fixedChars: this.#fixedChars,
       unverified: this.#unverified(),
       messages: branch => toModelMessages(branch, { vision: model.profile.vision, unverified: this.#unverified() }),
     });
@@ -330,12 +374,12 @@ export class AgentLoop {
 
   /** Step 2: compaction. True when it ran; starts the cooldown and tells the panel. */
   async compact(): Promise<boolean> {
-    const { model, system, tools } = this.options;
+    const { model } = this.options;
     const result = await runCompaction({
       conversationId: this.options.conversationId,
       model,
       window: this.window,
-      fixedChars: system.length + JSON.stringify(tools.map(t => [t.name, t.description, t.parameters])).length,
+      fixedChars: this.#fixedChars,
       unverified: this.#unverified(),
       signal: this.options.signal,
       messages: branch => toModelMessages(branch, { vision: model.profile.vision, unverified: this.#unverified() }),
@@ -368,9 +412,7 @@ export class AgentLoop {
       toModelMessages(branch, { vision: this.options.model.profile.vision, unverified: this.#unverified() }),
     );
     const tools = this.options.tools;
-    const chars =
-      contextChars(messages, this.options.system) +
-      JSON.stringify(tools.map(t => [t.name, t.description, t.parameters])).length;
+    const chars = contextChars(messages) + this.#fixedChars;
     return { messages, tools, chars };
   }
 
@@ -400,6 +442,7 @@ export class AgentLoop {
       now: this.options.now?.() ?? new Date(),
       timeZone: this.options.timeZone,
       mode: this.options.mode?.() ?? 'ask',
+      progress: this.progress,
       tabs,
       tabInfo: id => this.options.layer.tabInfo(id),
       changed,
@@ -412,6 +455,49 @@ export class AgentLoop {
    */
   async firstTurn(): Promise<void> {
     const branch = await activeBranch(this.options.conversationId);
+    if (!this.#goal.goalId)
+      this.#goal.goalId =
+        [...branch].reverse().find(e => e.type === 'message' && e.message.role === 'user' && !e.appOwned)?.id ?? null;
+    // The journal can contain an uncertain dispatch or failed field check before the turn saves its debt.
+    // Only inspect host records for the current request. Never infer delivery from model or page text.
+    if (this.options.restore) {
+      for (let i = branch.length - 1; i >= 0; i--) {
+        const entry = branch[i];
+        if (entry.type !== 'message') continue;
+        if (entry.message.role === 'user' && !entry.appOwned) break;
+        if (entry.message.role !== 'tool') continue;
+        const result = entry.result as Result | undefined;
+        if (!result) continue;
+        const part = entry.message.parts.find(p => p.type === 'tool-result');
+        if (!part) continue;
+        const unknown = result.error?.delivered === 'unknown' || result.receipt?.dispatched === 'unknown';
+        if (!unknown && unprovenSubmit(part.toolName, result)) {
+          if (!this.#debt.some(d => d.toolCallId === part.toolCallId))
+            this.#debt.push({
+              toolCallId: part.toolCallId,
+              label: 'fill_form submit',
+              rev: 0,
+              tabId: result.page?.tabId ?? -1,
+              state: 'open',
+              pageCheck: null,
+            });
+          this.#mutated = true;
+          continue;
+        }
+        if (!unknown && !fieldUnverified(part.toolName, result)) continue;
+        const reason = unknown ? 'deliveryUnknown' : 'fieldUnverified';
+        if (this.#debt.some(d => d.toolCallId === part.toolCallId && d[reason])) continue;
+        this.#debt.push({
+          toolCallId: part.toolCallId,
+          label: part.toolName,
+          rev: 0,
+          tabId: result.page?.tabId ?? -1,
+          state: 'open',
+          [reason]: true,
+        });
+        this.#mutated = true;
+      }
+    }
     const earlierResults = branch.some(e => e.type === 'message' && e.message.role === 'tool');
     await this.#inlineAttachments();
     const tabs = await this.options.layer.tabs().catch(() => null);
@@ -537,6 +623,12 @@ export class AgentLoop {
       return { call, kind, isError: true, text: `error: ${call.toolName} is not available in this run.` };
     }
     const args = (call.input ?? {}) as Record<string, unknown>;
+    if (
+      (kind === 'mutate' || kind === 'state') &&
+      this.#debt.some(d => d.deliveryUnknown || d.fieldUnverified || d.pageCheck !== undefined)
+    ) {
+      return { call, kind, isError: true, text: refusal(this.#debt) };
+    }
     if (call.toolName === 'tabs' && args.action === 'close') {
       const tabId = (args.tabId as number | undefined) ?? this.#activeTab;
       if (this.#debt.some(d => d.state === 'open' && d.tabId === tabId)) {
@@ -559,7 +651,7 @@ export class AgentLoop {
     }
     const notes: string[] = [];
     if (!outcome.skipped && !outcome.done && outcome.call.toolName !== 'done') {
-      this.#trackDebt(outcome);
+      await this.#trackDebt(outcome);
       const verdict = this.guards.record(
         outcome.call.toolName,
         (outcome.call.input ?? {}) as Record<string, unknown>,
@@ -675,7 +767,7 @@ export class AgentLoop {
   }
 
   /** Debt is created by a page action whose result does not show its outcome, and cleared by evidence. */
-  #trackDebt(outcome: CallOutcome): void {
+  async #trackDebt(outcome: CallOutcome): Promise<void> {
     const r = outcome.result;
     const tool = outcome.call.toolName;
     const args = (outcome.call.input ?? {}) as Record<string, unknown>;
@@ -683,7 +775,25 @@ export class AgentLoop {
     if (r?.page?.rev !== undefined && tabId >= 0) {
       this.#tabRevs.set(tabId, r.page.rev);
     }
-    if (r) this.#debt = this.#debt.filter(d => d.state !== 'open' || !clearsDebt(tool, r, d));
+    const callId = outcome.call.toolCallId;
+    if (r?.ok && r.page && !r.pageError && (outcome.kind === 'read' || outcome.kind === 'wait')) {
+      this.#goal.sources = [...this.#goal.sources, { callId, tabId, rev: r.page.rev }].slice(-8);
+    }
+    const verify = (actionId: string) => {
+      this.#goal.verified++;
+      this.#goal.lastProof = { actionId, evidenceId: callId, tabId, rev: r?.page?.rev };
+    };
+    if (r && this.#debt.length) {
+      const checked =
+        tool === 'wait' && r.ok && this.#debt.some(d => d.pageCheck && d.tabId === tabId)
+          ? await pageCheck(args, r.page?.url)
+          : undefined;
+      this.#debt = this.#debt.filter(d => {
+        if (d.state !== 'open' || !clearsDebt(tool, r, d, checked)) return true;
+        if (d.pageCheck) verify(d.toolCallId);
+        return false;
+      });
+    }
     if (PAGE_ACTIONS.has(tool) && r && (r.ok ? r.receipt?.dispatched !== false : r.error?.delivered !== false)) {
       this.#mutated = true;
     }
@@ -692,14 +802,52 @@ export class AgentLoop {
       (tabId >= 0 ? this.#tabRevs.get(tabId) : undefined) ??
       this.options.layer.tabInfo(tabId)?.rev ??
       0;
-    if (createsDebt(tool, r)) {
+    const expected = args.expect as Record<string, unknown> | undefined;
+    const requiresCheck =
+      PAGE_ACTIONS.has(tool) &&
+      r &&
+      expected &&
+      (expected.text !== undefined || expected.textGone !== undefined || expected.url !== undefined) &&
+      (r.ok ? r.receipt?.dispatched !== false : r.error?.delivered === true || r.error?.delivered === 'unknown') &&
+      r.receipt?.postcondition?.status !== 'met';
+    const fieldCondition =
+      expected && (expected.value !== undefined || expected.checked !== undefined || expected.gone !== undefined);
+    const unsafeField =
+      r &&
+      (fieldUnverified(tool, r) ||
+        (fieldCondition &&
+          PAGE_ACTIONS.has(tool) &&
+          r.receipt?.postcondition?.status !== 'met' &&
+          (r.ok || r.error?.delivered === true || r.error?.delivered === 'unknown')));
+    const deliveryUnknown =
+      (outcome.kind === 'mutate' || outcome.kind === 'state') &&
+      (r?.error?.delivered === 'unknown' || r?.receipt?.dispatched === 'unknown');
+    if (deliveryUnknown || unsafeField || requiresCheck || createsDebt(tool, r)) {
+      this.#mutated = true;
       this.#debt.push({
         toolCallId: outcome.call.toolCallId,
         tabId,
         state: 'open',
         label: debtLabel(tool, r, tabId),
         rev: currentRev,
+        ...((tool === 'scroll' || tool === 'hover') && r?.ok && !expected && !r.pending?.length
+          ? { inspectionOnly: true }
+          : {}),
+        ...(deliveryUnknown ? { deliveryUnknown: true } : {}),
+        ...(unsafeField ? { fieldUnverified: true } : {}),
+        ...(r && unprovenSubmit(tool, r)
+          ? { pageCheck: null }
+          : requiresCheck
+            ? { pageCheck: await pageCheck(expected, r.page?.url) }
+            : {}),
       });
+    } else if (
+      r?.ok &&
+      PAGE_ACTIONS.has(tool) &&
+      r.receipt?.postcondition?.status === 'met' &&
+      r.receipt.reachedTarget !== false
+    ) {
+      verify(callId);
     }
     if (tool === 'tabs' && r?.ok)
       this.#activeTab = (r.data as { activeTabId?: number } | undefined)?.activeTabId ?? this.#activeTab;
@@ -721,14 +869,15 @@ export class AgentLoop {
     await this.#retireLostTabs();
     const open = this.#debt.filter(d => d.state === 'open');
     if (outcomeArg === 'success' && open.length) {
-      this.#doneRefusals++;
-      if (this.#doneRefusals >= 2) {
-        // Refused twice in a row: the run ends as partial, with the agent's summary.
+      this.guards.state.doneRefusals++;
+      if (this.guards.state.doneRefusals >= 2) {
+        const unresolved = unverifiedLines(this.#debt);
+        if (unresolved.length) summary = unresolved.join('\n');
         return { call, kind, text: refusal(open), isError: true, done: { outcome: 'partial', summary } };
       }
       return { call, kind, text: refusal(open), isError: true };
     }
-    this.#doneRefusals = 0;
+    this.guards.state.doneRefusals = 0;
     const lost = unverifiedLines(this.#debt);
     if (lost.length) summary = `${summary}\n\n${lost.map(l => `- ${l}`).join('\n')}`;
     return {
@@ -759,7 +908,7 @@ export class AgentLoop {
 
   /** After a turn: whether the run ends. */
   async finishTurn(reply: TurnResult, outcomes: CallOutcome[]): Promise<LoopEnd | null> {
-    await this.writer.run({ turns: this.#turns, debt: this.#debt, guards: this.guards.state });
+    await this.writer.run({ turns: this.#turns, debt: this.#debt, guards: this.guards.state, progress: this.progress });
     const done = outcomes.find(o => o.done)?.done;
     if (done) {
       const status: RunStatus = done.outcome === 'failed' ? 'failed' : 'done';
@@ -781,14 +930,14 @@ export class AgentLoop {
         return { status: 'done', outcome: 'success', usage: this.#usage, turns: this.#turns };
       }
       // Plain text after a mutation: one note, then partial.
-      this.#plainEndings++;
-      if (this.#plainEndings >= 2) {
+      this.guards.state.plainEndings++;
+      if (this.guards.state.plainEndings >= 2) {
         return { status: 'done', outcome: 'partial', usage: this.#usage, turns: this.#turns };
       }
       await this.writer.appNote('you acted on a page in this run; finish with `done` and an honest outcome.');
       return null;
     }
-    if (this.#turns >= this.options.turnCap) return this.salvage('the run reached its turn limit.', 'cap');
+    if (this.#turns >= this.#limit) return this.salvage('the run reached its turn limit.', 'cap');
     return null;
   }
 
@@ -837,6 +986,12 @@ export class AgentLoop {
     const { emit, signal } = this.options;
     emit({ type: 'agent_start', runId: this.options.runId });
     try {
+      if (this.#limit <= 0)
+        return this.#end({
+          status: 'capped',
+          outcome: 'partial',
+          reason: 'No turns remain. Continue to grant a new turn budget.',
+        });
       await this.firstTurn();
       for (;;) {
         if (signal.aborted) return this.#end({ status: 'stopped' });
@@ -846,26 +1001,17 @@ export class AgentLoop {
         const check = await this.prepareNextTurn(request);
         if (check.stop) return this.#end({ status: 'failed', outcome: 'failed', reason: check.stop, cause: 'context' });
         this.#turns++;
+        await this.writer.run({ turns: this.#turns, progress: this.progress });
+        if (signal.aborted) return this.#end({ status: 'stopped' });
         emit({ type: 'turn_start', turn: this.#turns });
         const isScriptedOrLocal =
-          this.options.model.chat.spec.kind === 'ollama' ||
-          this.options.model.chat.spec.modelName === 'scripted' ||
+          defaults.localKinds.includes(this.options.model.chat.spec.kind) ||
           (this.options.model.chat.model as { provider?: string })?.provider === 'scripted';
         if (this.#lastTurnEnd > 0 && !isScriptedOrLocal) {
           const elapsed = Date.now() - this.#lastTurnEnd;
           const minInterval = 1200;
           if (elapsed < minInterval) {
-            await new Promise<void>(resolve => {
-              const timer = setTimeout(resolve, minInterval - elapsed);
-              signal.addEventListener(
-                'abort',
-                () => {
-                  clearTimeout(timer);
-                  resolve();
-                },
-                { once: true },
-              );
-            });
+            await waitForModelDelay(minInterval - elapsed, signal);
             if (signal.aborted) return this.#end({ status: 'stopped' });
           }
         }
@@ -929,6 +1075,15 @@ export class AgentLoop {
               entry: { kind: 'notice', id: entry.id, text: end.reason, tone: 'warn', at: entry.at },
             });
           }
+          // Keep a legitimate correction within the verified run, its authority and remaining budget.
+          if (
+            end.outcome === 'success' &&
+            !signal.aborted &&
+            !this.#debt.length &&
+            this.#turns < this.#limit &&
+            this.hasSteering()
+          )
+            continue;
           return this.#end(end);
         }
       }
@@ -945,6 +1100,7 @@ export class AgentLoop {
     const texts = this.options.takeSteering?.() ?? [];
     for (const text of texts) {
       const entry = await this.writer.userMessage(text);
+      this.#goal.correctionId = entry.id;
       this.options.emit({ type: 'message_end', entry: { kind: 'user', id: entry.id, text, at: entry.at } });
     }
   }
@@ -1059,12 +1215,20 @@ export class AgentLoop {
       outcome.call.toolName,
       outcome.text,
       outcome.isError,
-      outcome.result ? storedResult(outcome.result) : undefined,
+      outcome.result ? storedResult(outcome.result, outcome.sharedReadOf) : undefined,
       outcome.image,
+      {
+        runId: this.options.runId,
+        turns: this.#turns,
+        debt: this.#debt,
+        guards: this.guards.state,
+        progress: this.progress,
+      },
     );
     const status: ToolRow['status'] = outcome.skipped ? 'skipped' : outcome.isError ? 'failed' : 'done';
     this.options.emit({
       type: 'tool_execution_end',
+      progress: this.progress,
       messageId: this.#replyId,
       row: this.#row(outcome.call, status, outcome),
     });
@@ -1126,7 +1290,11 @@ export class AgentLoop {
               return first;
             }
             const shared = await prior;
-            return { ...shared, call: c };
+            const sharedReadOf =
+              shared.result?.ok && !shared.result.pageError && !shared.isError && !shared.handover
+                ? shared.call.toolCallId
+                : undefined;
+            return { ...shared, call: c, sharedReadOf };
           }),
         );
         for (const o of results) {
@@ -1197,6 +1365,7 @@ export class AgentLoop {
     if (refused) return this.afterToolCall(refused);
     // The intent record is on disk before anything is dispatched.
     await this.writer.intent(call.toolCallId, call.toolName, args);
+    if (signal.aborted) return { call, kind, text: SKIP_ABORTED, isError: true, skipped: true };
     let outcome: CallOutcome;
     if (call.toolName === 'done') {
       outcome = await this.#judgeDone(call, kind, args);
@@ -1204,6 +1373,7 @@ export class AgentLoop {
       // The model names attached files by id; the wrapper turns them into bytes for the layer.
       const { attachmentIds, ...rest } = args;
       const files = await attachmentBytes(attachmentIds, this.options.conversationId);
+      if (signal.aborted) return { call, kind, text: SKIP_ABORTED, isError: true, skipped: true };
       if ('error' in files) {
         outcome = { call, kind, text: `error NOT_FOUND (nothing dispatched)\n${files.error}`, isError: true };
       } else {

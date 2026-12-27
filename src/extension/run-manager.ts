@@ -1,11 +1,12 @@
 // The RunManager: one run per active conversation, the panel commands, run records and statuses. The worker owns the
 // run; panels are views that can close and reopen.
 import { AgentLoop, REASONING_DROPPED, STOPPED_BY_USER, STOPPED_NOTE } from '@src/agent/loop';
+import { runChat } from '@src/agent/run';
 import type { LoopEnd } from '@src/agent/loop';
 import type { HostPort } from '@src/agent/ports';
 import type { Result, ScreenshotData, Session, UserStepDetails } from '@src/browser-control';
 import { agentSystemPrompt } from '@src/agent/prompt';
-import { toolsForRun } from '@src/agent/tools';
+import { fixedPromptChars, modelToolContext, toolsForRun } from '@src/agent/tools';
 import { toDisplay } from '@src/agent/display';
 import {
   activeBranch,
@@ -55,6 +56,7 @@ import { isNumberedCopy, saveText } from './downloads';
 import { checkSave } from '@src/agent/save-file';
 import { conversationMarkdown, exportName } from '@src/agent/export';
 import { isBlockedSite, quote } from '@src/browser-control';
+import { isCurrentStartPage, openStartPage, type StartPage } from './shortcut-navigation';
 import { clearShortcuts, isStartUrl } from '@src/store/shortcuts';
 import { OLD_KEYS, UPGRADE_KEY, deleteOldChats } from '@src/store/legacy';
 import { upgradeFromOldVersion } from './upgrade';
@@ -77,23 +79,26 @@ export interface PanelConnection {
 
 interface ActiveRun {
   runId: string;
+  queueScope: string;
   controller: AbortController;
   done: Promise<void>;
   /** Set once the loop exists: `/compact` asks it for compaction at the next turn boundary. */
   loop?: AgentLoop;
 }
 
-function resolveSystemPrompt(settings: typeof DEFAULT_SETTINGS, tools: ReturnType<typeof toolsForRun>): string {
+function resolveAgentContext(settings: typeof DEFAULT_SETTINGS, vision: boolean) {
+  const tools = toolsForRun({ vision });
   const presets = settings.customPrompts?.length ? settings.customPrompts : DEFAULT_SETTINGS.customPrompts;
   const activePreset = presets.find(p => p.id === (settings.activePromptId || 'default'));
   const promptOverride = activePreset?.prompt?.trim() || undefined;
 
-  return agentSystemPrompt({
+  const system = agentSystemPrompt({
     promptOverride,
     responseLanguage: settings.responseLanguage,
     tools: tools.map(t => t.name),
     customInstructions: settings.customInstructions,
   });
+  return modelToolContext(system, tools);
 }
 
 export class RunManager {
@@ -101,6 +106,20 @@ export class RunManager {
   readonly permissions = new Permissions();
   readonly broker: PromptBroker;
   #runs = new Map<string, ActiveRun>();
+  // Each panel has its own command queue. Claim the conversation before awaiting any writes.
+  #starting = new Map<string, AbortController>();
+
+  async #reserve(id: string, work: (signal: AbortSignal) => Promise<void>): Promise<boolean> {
+    if (this.#runs.has(id) || this.#starting.has(id)) return false;
+    const controller = new AbortController();
+    this.#starting.set(id, controller);
+    try {
+      await work(controller.signal);
+      return true;
+    } finally {
+      this.#starting.delete(id);
+    }
+  }
   #sessions = new Map<string, Session>();
   /** The mode of a conversation with a run, read by the page header each turn (the user may change it). */
   #modes = new Map<string, Conversation['mode']>();
@@ -151,6 +170,11 @@ export class RunManager {
       const conversationId = this.#conversationOfSessionTab(source.tabId);
       if (conversationId) this.#stop(conversationId);
     });
+    chrome.webNavigation.onCommitted.addListener(({ tabId, frameId }) => {
+      if (frameId !== 0) return;
+      const id = this.#conversationOfSessionTab(tabId);
+      if (id) this.#changeQueueScope(id);
+    });
     // A site the user blocks is refused in every open session at once.
     this.permissions.onBlockedChange(() => {
       for (const session of this.#sessions.values()) {
@@ -161,6 +185,7 @@ export class RunManager {
 
   /** The scope changed: the panels get the new list, and a session in a run gains or loses the tab. */
   async #scopeChanged(conversationId: string, added: number[], removed: number[]): Promise<void> {
+    if (added.length || removed.length) this.#changeQueueScope(conversationId);
     void this.border.tabsChanged(added, removed).catch(() => undefined);
     const session = this.#sessions.get(conversationId);
     if (session) {
@@ -183,18 +208,29 @@ export class RunManager {
 
   #queueWrites: Promise<void> = Promise.resolve();
 
+  /** Never reinterpret queued corrections after the user changes scope or a document commits. */
+  #changeQueueScope(conversationId: string): void {
+    const run = this.#runs.get(conversationId);
+    if (!run) return;
+    run.queueScope = newId();
+    const returned = this.#queues.get(conversationId)?.splice(0) ?? [];
+    this.#emitQueue(conversationId, returned.length ? returned : undefined);
+  }
+
   #emitQueue(conversationId: string, returned?: QueuedMessage[]): void {
     // The queue is kept in the run record too, so a worker restart hands it back to the composer.
     const items = [...(this.#queues.get(conversationId) ?? [])];
-    this.#queueWrites = this.#queueWrites
-      .then(async () => {
-        const run = await getRun(conversationId);
-        if (run && UNFINISHED.has(run.status)) await putRun({ ...run, steering: items });
-      })
-      .catch(() => undefined);
+    const run = this.#runs.get(conversationId);
+    if (run)
+      this.#queueWrites = this.#queueWrites
+        .then(async () => {
+          await new RunWriter(conversationId, run.runId).run({ steering: items });
+        })
+        .catch(() => undefined);
     this.emit(conversationId, {
       type: 'queue',
-      items: [...(this.#queues.get(conversationId) ?? [])],
+      queueScope: run?.queueScope,
+      items,
       ...(returned ? { returned } : {}),
     });
   }
@@ -204,6 +240,7 @@ export class RunManager {
    * the page back: there is no Take over, and a message afterwards carries the task on.
    */
   #stop(conversationId: string): void {
+    this.#starting.get(conversationId)?.abort();
     this.#runs.get(conversationId)?.controller.abort();
     this.broker.withdrawAll(conversationId);
     const returned = this.#queues.get(conversationId)?.splice(0) ?? [];
@@ -238,7 +275,7 @@ export class RunManager {
                 openedAt: newest.openedAt,
               }
             : undefined;
-      await putRun({ ...stored, pendingPrompt });
+      await new RunWriter(conversationId, record.runId).run({ pendingPrompt });
     }
     const status: RunStatus = open ? 'awaiting_user' : 'running';
     if (record.status !== status && (record.status === 'running' || record.status === 'awaiting_user')) {
@@ -319,7 +356,7 @@ export class RunManager {
   }
 
   isRunning(conversationId: string): boolean {
-    return this.#runs.has(conversationId);
+    return this.#runs.has(conversationId) || this.#starting.has(conversationId);
   }
 
   emit(conversationId: string, body: PanelEventBody): void {
@@ -378,12 +415,26 @@ export class RunManager {
         status: plan.status,
         reason: plan.reason,
         startedAt: run.startedAt,
+        progress: run.progress,
       });
       this.#handBack(
         conversationId,
         [...this.connections].find(c => c.conversationId === conversationId),
       );
-      if (plan.reopen) void this.#reopen(conversationId, record, plan.reopen);
+      if (plan.reopen) {
+        try {
+          await this.permissions.ready();
+        } catch {
+          await this.#setStatus(
+            { ...record, pendingPrompt: undefined },
+            'interrupted',
+            'Review site access in Settings → Permissions before continuing.',
+          );
+          continue;
+        }
+        const prompt = plan.reopen;
+        void this.#reserve(conversationId, () => this.#reopen(conversationId, record, prompt));
+      }
     }
     await this.#watchdog();
   }
@@ -473,7 +524,7 @@ export class RunManager {
           .join('\n');
       }
       await writer.toolResult(toolCallId, toolName, text, answer !== 'given-back', partial);
-      await putRun({ ...record, pendingPrompt: undefined });
+      await writer.run({ pendingPrompt: undefined });
       if (answer === 'given-back' || answer === 'cancelled') this.#launch(conversationId, record);
       return;
     }
@@ -491,12 +542,38 @@ export class RunManager {
         ? ['ask_user · the user continued', ...(answer.data !== undefined ? [`answer: ${answer.data}`] : [])].join('\n')
         : 'error USER_DECLINED (nothing dispatched)\nThe user cancelled the step.';
       await writer.toolResult(toolCallId, toolName, text, !continued);
-      await putRun({ ...record, pendingPrompt: undefined });
+      await writer.run({ pendingPrompt: undefined });
       if (answer !== 'withdrawn') this.#launch(conversationId, record);
     }
   }
 
   async handle(connection: PanelConnection, command: PanelCommand): Promise<void> {
+    if (
+      command.type === 'resume' ||
+      command.type === 'continue' ||
+      command.type === 'edit' ||
+      command.type === 'restart' ||
+      command.type === 'retry'
+    ) {
+      if (!(await this.#reserve(command.conversationId, () => this.#dispatch(connection, command))))
+        this.journal.direct(command.conversationId, connection.sink, { type: 'error', message: 'run.stopFirst' });
+      return;
+    }
+    return this.#dispatch(connection, command);
+  }
+
+  async #dispatch(connection: PanelConnection, command: PanelCommand): Promise<void> {
+    // A Chat conversation never owns tabs. Prevent page commands from racing an open or a mode change.
+    if (
+      (command.type === 'screenshot-tab' ||
+        command.type === 'share-tab' ||
+        command.type === 'unshare-tab' ||
+        command.type === 'compact' ||
+        command.type === 'set-mode') &&
+      command.conversationId &&
+      (await getConversation(command.conversationId))?.mode === 'chat'
+    )
+      return;
     switch (command.type) {
       case 'subscribe':
         return this.#subscribe(connection, command.tabId, command.conversationId, command.sinceSeq);
@@ -506,8 +583,27 @@ export class RunManager {
         this.#stop(command.conversationId);
         return;
       case 'queue': {
+        const active = this.#runs.get(command.conversationId);
         const queue = this.#queues.get(command.conversationId) ?? [];
-        queue.push({ id: command.id, text: command.text, attachments: [], at: new Date().toISOString() });
+        const item = { id: command.id, text: command.text, attachments: [], at: new Date().toISOString() };
+        if (
+          !active ||
+          active.controller.signal.aborted ||
+          connection.conversationId !== command.conversationId ||
+          command.queueScope !== active.queueScope ||
+          command.context.length ||
+          command.attachments.length
+        ) {
+          this.journal.direct(command.conversationId, connection.sink, {
+            type: 'queue',
+            queueScope: active?.queueScope,
+            items: queue,
+            returned: [item],
+          });
+          return;
+        }
+        if (queue.some(q => q.id === item.id)) return;
+        queue.push(item);
         this.#queues.set(command.conversationId, queue);
         this.#emitQueue(command.conversationId);
         return;
@@ -548,7 +644,7 @@ export class RunManager {
         return;
       }
       case 'screenshot-tab':
-        return this.#screenshotTab(connection, command.tabId, command.conversationId);
+        return this.#screenshotTab(connection, command.tabId, command.conversationId, command.draftId);
       case 'edit':
       case 'restart':
         return this.#rebranch(connection, command.conversationId, command.type, command.entryId, command.text);
@@ -569,6 +665,7 @@ export class RunManager {
         return this.#subscribe(connection, command.tabId, null);
       }
       case 'set-mode':
+        if (command.mode === 'chat') return; // Crossing the tool boundary starts a fresh thread in the panel.
         // A mode chosen in the composer is the default for new conversations too.
         if (!(await getConversation(command.conversationId))) return;
         await this.#setMode(command.conversationId, command.mode);
@@ -590,6 +687,7 @@ export class RunManager {
         await this.#delete(command.conversationId, !!command.closeAgentTabs);
         return this.#history(connection);
       case 'share-tab':
+        await this.permissions.ready();
         await this.#shareTab(connection, command.conversationId, command.tabId, 'user');
         return;
       case 'unshare-tab':
@@ -633,6 +731,8 @@ export class RunManager {
    * while that conversation works in it, or when it is on a blocked site. Returns whether the command may go on.
    */
   async #takeUp(connection: PanelConnection, conversationId: string): Promise<boolean> {
+    if ((await getConversation(conversationId))?.mode === 'chat') return true;
+    await this.permissions.ready();
     const tabId = connection.tabId;
     if (tabId === null || connection.conversationId !== conversationId) return true;
     const owner = await this.scope.conversationOf(tabId);
@@ -716,7 +816,8 @@ export class RunManager {
     this.#queueWrites = this.#queueWrites
       .then(async () => {
         const run = await getRun(conversationId);
-        if (run?.steering.length && !this.#runs.has(conversationId)) await putRun({ ...run, steering: [] });
+        if (run?.steering.length && !this.#runs.has(conversationId))
+          await new RunWriter(conversationId, run.runId).run({ steering: [] });
       })
       .catch(() => undefined);
   }
@@ -808,7 +909,9 @@ export class RunManager {
       entries: toDisplay(branch),
       status: run?.status ?? 'idle',
       reason: run?.reason,
+      progress: run?.progress,
       ...(run ? { startedAt: run.startedAt } : {}),
+      queueScope: this.#runs.get(conversationId)?.queueScope,
       queue: this.#queues.get(conversationId) ?? [],
       prompts: this.broker.promptsOf(conversationId),
       streaming: this.journal.streaming(conversationId),
@@ -819,38 +922,32 @@ export class RunManager {
   async #send(connection: PanelConnection, command: Extract<PanelCommand, { type: 'send' }>): Promise<void> {
     const text = command.text.trim();
     if (!text && !command.attachments.length && !command.context.some(c => c.kind === 'selection')) return;
+    const chat = command.mode === 'chat';
+    if (chat && (command.context.length || command.attachments.length || command.startUrl || command.shortcut)) {
+      this.journal.direct(command.conversationId, connection.sink, {
+        type: 'error',
+        message: 'Chat accepts typed messages only. Start an Agent task for page or file access.',
+      });
+      return;
+    }
     // A shortcut's start page is a web address on a site the user has not blocked.
     const startUrl = command.startUrl;
+    if (!chat && !command.conversationId) await this.permissions.ready();
     if (startUrl) {
-      await this.permissions.ready();
+      if (command.conversationId) await this.permissions.ready();
       if (!isStartUrl(startUrl) || isBlockedSite(startUrl, this.permissions.blockedSites())) {
         this.journal.direct(command.conversationId, connection.sink, { type: 'error', message: 'shortcut.blocked' });
         return;
       }
     }
-    let conversation: Conversation | undefined;
-    if (command.conversationId) {
-      conversation = await getConversation(command.conversationId);
-      if (conversation && !(await this.#takeUp(connection, conversation.id))) return;
-    }
-    if (!conversation) {
-      conversation = await createConversation({ mode: command.mode, tabs: [command.tabId] });
-      // The live pair is written before the conversation's state is published.
-      if (command.model) await setLive(conversation.id, { model: command.model, reasoning: command.reasoning });
-      await this.#subscribe(connection, command.tabId, conversation.id);
-      await this.scope.add(conversation.id, command.tabId, 'start', { move: true });
-    }
-    const conversationId = conversation.id;
-    // Every send writes the live pair it carries; a run started now uses it, a run going on keeps its own (5.2).
-    if (command.model) await this.#writeLive(conversationId, { model: command.model, reasoning: command.reasoning });
-    // Tabs picked with @ before the first message join now.
-    for (const c of command.context) {
-      if (c.kind === 'tab' && c.tabId !== command.tabId)
-        await this.#shareTab(connection, conversationId, c.tabId, 'user');
-    }
-    if (this.#runs.has(conversationId)) {
-      // A message sent while the agent works joins the queue.
-      return this.handle(connection, {
+    const conversationId =
+      command.conversationId ??
+      (await createConversation({ mode: command.mode, tabs: chat ? [] : [command.tabId] })).id;
+    if (
+      !(await this.#reserve(conversationId, signal => this.#sendClaimed(connection, command, conversationId, signal)))
+    ) {
+      // An unscoped send from a competing panel must never steer the winning run.
+      await this.#dispatch(connection, {
         type: 'queue',
         conversationId,
         id: newId(),
@@ -858,6 +955,60 @@ export class RunManager {
         attachments: [],
         context: [],
       });
+    }
+  }
+
+  async #sendClaimed(
+    connection: PanelConnection,
+    command: Extract<PanelCommand, { type: 'send' }>,
+    conversationId: string,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const { startUrl } = command;
+    const text = command.text.trim();
+    const chat = command.mode === 'chat';
+    const conversation = await getConversation(conversationId);
+    if (signal.aborted) return;
+    if (!conversation || (conversation.mode === 'chat') !== chat) {
+      this.journal.direct(command.conversationId, connection.sink, {
+        type: 'error',
+        message: 'Start a new conversation to switch between Chat and browser actions.',
+      });
+      return;
+    }
+    if (command.conversationId) {
+      if (!chat && !(await this.#takeUp(connection, conversationId))) return;
+    } else {
+      // The live pair is written before the conversation's state is published.
+      if (command.model) await setLive(conversation.id, { model: command.model, reasoning: command.reasoning });
+      await this.#subscribe(connection, command.tabId, conversation.id);
+      if (!chat) await this.scope.add(conversation.id, command.tabId, 'start', { move: true });
+    }
+    if (signal.aborted) return;
+    // Only the winning send can set the live pair.
+    if (command.model) await this.#writeLive(conversationId, { model: command.model, reasoning: command.reasoning });
+    // Tabs picked with @ before the first message join now.
+    for (const c of command.context) {
+      if (c.kind === 'tab' && c.tabId !== command.tabId)
+        await this.#shareTab(connection, conversationId, c.tabId, 'user');
+    }
+    if (signal.aborted) return;
+    let startPage: StartPage | undefined;
+    if (startUrl) {
+      const ownsTab = async () =>
+        connection.tabId === command.tabId &&
+        connection.conversationId === conversationId &&
+        (await this.scope.conversationOf(command.tabId)) === conversationId &&
+        !isBlockedSite(startUrl, this.permissions.blockedSites());
+      if (await ownsTab()) startPage = await openStartPage(command.tabId, startUrl, signal).catch(() => undefined);
+      if (signal.aborted) return;
+      if (!startPage || !(await ownsTab()) || !(await isCurrentStartPage(startPage))) {
+        this.journal.direct(conversationId, connection.sink, {
+          type: 'error',
+          message: 'Could not verify the shortcut page. Check the tab and try again. The agent did not start.',
+        });
+        return;
+      }
     }
     if (command.mode !== conversation.mode) await this.#setMode(conversationId, command.mode);
     const { files, warnings } = await this.#takeAttachments(conversationId, conversation, command.attachments);
@@ -867,11 +1018,15 @@ export class RunManager {
         ? [{ type: 'selection' as const, text: c.text.slice(0, 20_000), url: c.url, title: c.title }]
         : [],
     );
-    if (!text && !files.length && !quotes.length) return;
+    if (signal.aborted || (!text && !files.length && !quotes.length)) return;
     const entry = await appendEntry(conversationId, {
       type: 'message',
       message: { role: 'user', parts: [...(text ? [{ type: 'text' as const, text }] : []), ...quotes, ...files] },
     });
+    if (signal.aborted) {
+      await setLeaf(conversationId, entry.parentId);
+      return;
+    }
     if (!conversation.title && !conversation.titleByUser) {
       const updated = await updateConversation(conversationId, {
         title: titleFrom(text || quotes[0]?.text || files[0]?.name || 'Conversation'),
@@ -893,12 +1048,12 @@ export class RunManager {
     });
     // What happened to the files is said after the message they came with.
     for (const warning of warnings) await this.#notice(conversationId, warning, 'warn');
-    if (startUrl) await openStartPage(command.tabId, startUrl);
     // The run takes the pair this message carried, whatever was chosen since.
     this.#launch(
       conversationId,
       undefined,
       command.model ? { model: command.model, reasoning: command.reasoning } : undefined,
+      startPage,
     );
   }
 
@@ -1095,7 +1250,13 @@ export class RunManager {
    * that ends with the capture. It becomes an image attachment for the next message. A tab a working run holds is not
    * captured.
    */
-  async #screenshotTab(connection: PanelConnection, tabId: number, conversationId: string | null): Promise<void> {
+  async #screenshotTab(
+    connection: PanelConnection,
+    tabId: number,
+    conversationId: string | null,
+    draftId: number,
+  ): Promise<void> {
+    if (connection.conversationId !== conversationId) return;
     const say = (message: string) => this.journal.direct(conversationId, connection.sink, { type: 'error', message });
     const owner = await this.scope.conversationOf(tabId);
     const isRunActive = (convId: string | null): boolean => {
@@ -1130,6 +1291,7 @@ export class RunManager {
       }
       return say(result.error?.message || result.text || 'Screenshot capture failed.');
     }
+    if (connection.conversationId !== conversationId) return;
     const mimeType = data.mimeType ?? 'image/png';
     const bytes = Uint8Array.from(atob(data.base64), c => c.charCodeAt(0));
     const stamp = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
@@ -1142,6 +1304,7 @@ export class RunManager {
     });
     this.journal.direct(conversationId, connection.sink, {
       type: 'attached',
+      draftId,
       ref,
       preview: await thumbnail(data.base64, mimeType),
     });
@@ -1162,13 +1325,12 @@ export class RunManager {
     try {
       const model = await resolveModel(await livePair(conversationId));
       const settings = (await settingsStorage.get()) ?? DEFAULT_SETTINGS;
-      const tools = toolsForRun({ vision: model.profile.vision });
-      const system = resolveSystemPrompt(settings, tools);
+      const { system, tools } = resolveAgentContext(settings, model.profile.vision);
       const unverified = new Set(((await getRun(conversationId))?.debt ?? []).map(d => d.toolCallId));
       const result = await runCompaction({
         conversationId,
         model,
-        fixedChars: system.length + JSON.stringify(tools.map(t => [t.name, t.description, t.parameters])).length,
+        fixedChars: fixedPromptChars(system, tools),
         unverified,
         messages: branch => toModelMessages(branch, { vision: model.profile.vision, unverified }),
       });
@@ -1193,6 +1355,7 @@ export class RunManager {
   async #setMode(conversationId: string, mode: Conversation['mode']): Promise<void> {
     const conversation = await getConversation(conversationId);
     if (!conversation || conversation.mode === mode) return;
+    this.#changeQueueScope(conversationId);
     const updated = await updateConversation(conversationId, { mode });
     if (this.#modes.has(conversationId)) this.#modes.set(conversationId, mode);
     await appendEntry(conversationId, { type: 'mode_change', mode });
@@ -1212,7 +1375,7 @@ export class RunManager {
   /** Writes a live pair to `storage.session` and tells the conversation's panels. */
   async #writeLive(conversationId: string, pair: LivePair): Promise<void> {
     const pairOf = (p: LivePair): LivePair => ({
-      model: { providerId: p.model.providerId, model: p.model.model },
+      model: { providerId: p.model.providerId, model: p.model.model, destination: p.model.destination },
       reasoning: p.reasoning,
     });
     const next = pairOf(pair);
@@ -1259,12 +1422,41 @@ export class RunManager {
     return true;
   }
 
-  async #setStatus(record: RunRecord, status: RunStatus, reason?: string): Promise<void> {
+  async #setStatus(record: RunRecord, status: RunStatus, reason?: string, initial = false): Promise<void> {
     record.status = status;
     record.reason = reason;
-    await putRun(record);
+    // Card and status changes must not replace a newer tool checkpoint or pending queue.
+    if (initial) await putRun(record);
+    else {
+      const ended = status !== 'running' && status !== 'awaiting_user';
+      const stored = await new RunWriter(record.conversationId, record.runId).run({
+        status,
+        reason,
+        ...(ended
+          ? {
+              pendingPrompt: undefined,
+              outcome: record.outcome,
+              usage: record.usage,
+              turns: record.turns,
+              tabs: record.tabs,
+              debt: record.debt,
+              guards: record.guards,
+              progress: record.progress,
+            }
+          : {}),
+      });
+      if (stored?.runId !== record.runId) return;
+    }
     const conversation = await updateConversation(record.conversationId, { status });
-    this.emit(record.conversationId, { type: 'run_status', status, reason, startedAt: record.startedAt });
+    this.emit(record.conversationId, {
+      type: 'run_status',
+      status,
+      reason,
+      startedAt: record.startedAt,
+      progress: this.#runs.get(record.conversationId)?.loop?.progress ?? record.progress,
+      queueScope: this.#runs.get(record.conversationId)?.queueScope,
+    });
+    if (conversation?.mode === 'chat') return;
     await this.scope.status(record.conversationId, status, conversation?.title ?? '');
     void this.border.status(record.conversationId, status).catch(() => undefined);
   }
@@ -1286,9 +1478,8 @@ export class RunManager {
    * Starts a run. Its model and effort are the pair given (the message's), or the live pair read now, before anything
    * awaits, so a choice made while the run starts applies to the next run.
    */
-  #launch(conversationId: string, restore?: RunRecord, pair?: LivePair): void {
-    const starting = pair ? Promise.resolve(pair) : livePair(conversationId);
-    starting.catch(() => undefined);
+  #launch(conversationId: string, restore?: RunRecord, pair?: LivePair, startPage?: StartPage): void {
+    if (this.#runs.has(conversationId) || this.#starting.get(conversationId)?.signal.aborted) return;
     const controller = new AbortController();
     const runId = newId();
     let loopRef: AgentLoop | undefined;
@@ -1305,6 +1496,7 @@ export class RunManager {
         usage: ZERO_USAGE,
         debt: restore?.debt ?? [],
         guards: restore?.guards ?? EMPTY_GUARDS,
+        progress: restore?.progress,
         tabs: conversation.tabs,
         startedAt: now,
         updatedAt: now,
@@ -1313,65 +1505,121 @@ export class RunManager {
       noteActivity('run');
       // Counted here, before the model resolves, since every run that starts is counted when it ends.
       void count('runs.started');
-      await this.#setStatus(record, 'running');
+      await this.#setStatus(record, 'running', undefined, true);
       let end: LoopEnd | undefined;
       try {
-        const model = await resolveModel(await starting);
+        const chat = conversation.mode === 'chat';
+        const model = await resolveModel(pair ?? (await livePair(conversationId, chat)), chat);
+        if (controller.signal.aborted) {
+          await this.#setStatus(record, 'stopped', STOPPED_BY_USER);
+          return;
+        }
         const settings = (await settingsStorage.get()) ?? DEFAULT_SETTINGS;
         record.model = await runModel(model.ref);
         if (record.model) {
           // Written now, so a run the restart cuts still counts its model's outcome.
-          await putRun(record);
-          void runStarted(record.model, model.reasoning, conversation.mode, model.profile.vision, this.#runs.size > 1);
+          await new RunWriter(conversationId, runId).run({ model: record.model });
+          if (!chat)
+            void runStarted(
+              record.model,
+              model.reasoning,
+              conversation.mode,
+              model.profile.vision,
+              this.#runs.size > 1,
+            );
         }
-        this.#modes.set(conversationId, conversation.mode);
-        const session = await this.#openSession(conversationId);
-        record.tabs = session.tabIds();
-        const tools = toolsForRun({ vision: model.profile.vision });
-        const loop = new AgentLoop({
-          conversationId,
-          runId,
-          startedAt: record.startedAt,
-          model,
-          system: resolveSystemPrompt(settings, tools),
-          tools,
-          mode: () => this.#modes.get(conversationId) ?? conversation.mode,
-          layer: layerPort(session, this.border),
-          host: this.#host(conversationId, session),
-          signal: controller.signal,
-          emit: event => this.emit(conversationId, event),
-          turnCap: settings.turnCap,
-          thumbnail,
-          agentTool: (call, signal) => this.#agentTool(conversationId, call, signal),
-          restore: restore ? { debt: restore.debt as DebtEntry[], guards: restore.guards } : undefined,
-          takeSteering: () => {
-            const queue = this.#queues.get(conversationId)?.splice(0) ?? [];
-            if (queue.length) this.#emitQueue(conversationId);
-            return queue.map(q => q.text);
-          },
-        });
-        const active = this.#runs.get(conversationId);
-        if (active?.runId === runId) active.loop = loop;
-        loopRef = loop;
-        loop.hasSteering = () => (this.#queues.get(conversationId)?.length ?? 0) > 0;
-        end = await loop.run();
+        if (chat) {
+          end = await runChat({
+            conversationId,
+            runId,
+            model,
+            signal: controller.signal,
+            emit: event => this.emit(conversationId, event),
+            system: [
+              'You are Mars in text-only Chat. Answer the user directly. You have no browser, page, file or action tools. Never claim to have used them. If the task needs browsing, suggest starting a new Agent task.',
+              settings.responseLanguage !== 'auto' ? 'Respond in ' + settings.responseLanguage : '',
+              settings.customInstructions,
+            ]
+              .filter(Boolean)
+              .join('\n'),
+          });
+        } else {
+          if (
+            startPage &&
+            ((await this.scope.conversationOf(startPage.tabId)) !== conversationId ||
+              isBlockedSite(startPage.url, this.permissions.blockedSites()) ||
+              !(await isCurrentStartPage(startPage)))
+          ) {
+            throw new Error('The shortcut page changed before the agent could start. Check the tab and try again.');
+          }
+          this.#modes.set(conversationId, conversation.mode);
+          const session = await this.#openSession(conversationId);
+          record.tabs = session.tabIds();
+          const loop = new AgentLoop({
+            conversationId,
+            runId,
+            startedAt: record.startedAt,
+            model,
+            ...resolveAgentContext(settings, model.profile.vision),
+            mode: () => this.#modes.get(conversationId) ?? conversation.mode,
+            layer: layerPort(session, this.border),
+            host: this.#host(conversationId, session),
+            signal: controller.signal,
+            emit: event => this.emit(conversationId, event),
+            turnCap: settings.turnCap,
+            thumbnail,
+            agentTool: (call, signal) => this.#agentTool(conversationId, call, signal),
+            restore: restore
+              ? {
+                  debt: restore.debt as DebtEntry[],
+                  guards: restore.guards,
+                  // Only an explicit Continue after a cap grants more turns.
+                  progress:
+                    restore.status === 'capped' && restore.progress
+                      ? { ...restore.progress, remaining: settings.turnCap }
+                      : restore.progress,
+                }
+              : undefined,
+            takeSteering: () => {
+              if (loopRef?.debt.length && this.#queues.get(conversationId)?.length) {
+                this.#changeQueueScope(conversationId);
+                return [];
+              }
+              const queue = this.#queues.get(conversationId)?.splice(0) ?? [];
+              if (queue.length) this.#emitQueue(conversationId);
+              return queue.map(q => q.text);
+            },
+          });
+          const active = this.#runs.get(conversationId);
+          if (active?.runId === runId) active.loop = loop;
+          loopRef = loop;
+          loop.hasSteering = () => (this.#queues.get(conversationId)?.length ?? 0) > 0;
+          end = await loop.run();
+          record.debt = loop.debt;
+          record.guards = loop.guards.state;
+          record.progress = loop.progress;
+        }
         record.turns += end.turns;
         record.usage = addUsage(record.usage, end.usage);
         record.outcome = end.outcome;
-        record.debt = loop.debt;
-        record.guards = loop.guards.state;
         if (end.status === 'failed' && end.reason) await this.#notice(conversationId, end.reason, 'error');
         if (end.status === 'stopped') {
           await this.#notice(conversationId, STOPPED_BY_USER, 'info');
           await new RunWriter(conversationId, runId).appNote(STOPPED_NOTE);
         }
         await this.#setStatus(record, end.status, end.reason);
-        if (end.status !== 'stopped' && !(await this.#inView(conversationId))) {
+        if (!chat && end.status !== 'stopped' && !(await this.#inView(conversationId))) {
           await notifyFinished(conversationId, end.outcome === 'success', (await this.scope.tabsOf(conversationId))[0]);
         }
       } catch (error) {
         const message = error instanceof ModelUnavailable ? error.message : `The run failed: ${String(error)}`;
         await this.#notice(conversationId, message, 'error');
+        if (loopRef) {
+          record.debt = loopRef.debt;
+          record.guards = loopRef.guards.state;
+          record.turns = loopRef.turns;
+          record.progress = loopRef.progress;
+        }
         record.outcome = 'failed';
         await this.#setStatus(record, 'failed', message);
       } finally {
@@ -1380,25 +1628,32 @@ export class RunManager {
         if (endOf(record.status, record.outcome) === 'success') {
           void ratingStorage.set(u => afterFinishedRun(u, new Date(), conversationId)).catch(() => undefined);
         }
-        this.#runs.delete(conversationId);
+        // Browser steering belongs to this loop only. Late or unresolved requests return for review.
+        const continueChat = conversation.mode === 'chat' && end?.outcome === 'success' && !controller.signal.aborted;
+        if (!continueChat && this.#queues.get(conversationId)?.length) this.#changeQueueScope(conversationId);
         this.#records.delete(conversationId);
         this.broker.withdrawAll(conversationId);
-        // When a run ends the debugger is detached; the next run attaches again and starts fresh.
-        await this.#closeSession(conversationId);
-        // A message queued as the run was ending is sent now, as the next message. Stop gave the queue back already.
-        if (!controller.signal.aborted) await this.#sendQueued(conversationId);
+        // Keep ownership through detach, then claim any Chat follow-up before another panel can send.
+        try {
+          await this.#closeSession(conversationId);
+        } finally {
+          this.#runs.delete(conversationId);
+        }
+        if (continueChat && this.#queues.get(conversationId)?.length)
+          await this.#reserve(conversationId, () => this.#sendQueued(conversationId));
         // `/compact` that reached the run after its last turn is done now.
         if (loopRef?.compactionPending && !this.#runs.has(conversationId)) await this.#compact(conversationId);
       }
     })();
-    this.#runs.set(conversationId, { runId, controller, done });
+    this.#runs.set(conversationId, { runId, queueScope: runId, controller, done });
     void this.#watchdog();
     void done.then(() => this.#watchdog());
   }
 
   async #sendQueued(conversationId: string): Promise<void> {
+    if (this.#runs.has(conversationId)) return;
     const left = this.#queues.get(conversationId)?.splice(0) ?? [];
-    if (!left.length || this.#runs.has(conversationId) || !(await getConversation(conversationId))) return;
+    if (!left.length || (await getConversation(conversationId))?.mode !== 'chat') return;
     this.#emitQueue(conversationId);
     for (const item of left) {
       const entry = await appendEntry(conversationId, {
@@ -1424,21 +1679,4 @@ export class RunManager {
 
 export function isUnfinished(status: RunStatus): boolean {
   return UNFINISHED.has(status);
-}
-
-/** Opens a shortcut's start page in the tab and waits for it to load, at most 15 seconds. */
-async function openStartPage(tabId: number, url: string): Promise<void> {
-  await new Promise<void>(resolve => {
-    const done = () => {
-      clearTimeout(timer);
-      chrome.tabs.onUpdated.removeListener(listener);
-      resolve();
-    };
-    const listener = (id: number, info: { status?: string }) => {
-      if (id === tabId && info.status === 'complete') done();
-    };
-    const timer = setTimeout(done, 15_000);
-    chrome.tabs.onUpdated.addListener(listener);
-    chrome.tabs.update(tabId, { url }).catch(done);
-  });
 }

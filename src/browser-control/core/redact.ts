@@ -21,6 +21,8 @@ function redactExpect(expect: unknown): unknown {
 
 /** A copy of a call's arguments with typed and set values replaced; the original is not changed. */
 export function redactArgs(tool: string, args: unknown): unknown {
+  // Rejected uploads can have any shape, so never log their names, paths or bytes.
+  if (tool === 'upload') return { redacted: true };
   if (!args || typeof args !== 'object' || Array.isArray(args)) return args;
   const out: Record<string, unknown> = { ...(args as Record<string, unknown>) };
   if ('expect' in out) out.expect = redactExpect(out.expect);

@@ -1,9 +1,19 @@
 // The side panel. A view: it draws the worker's events and sends commands; it holds no state a run depends on, and it
 // never reads the conversation stores.
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import {
   capabilityOf,
   keySlot,
+  modelDestination,
   DEFAULT_SETTINGS,
   keysStorage,
   providersStorage,
@@ -17,12 +27,11 @@ import { useStorage } from '@src/ui/hooks';
 import { setLanguage, t, useLanguage } from '@src/ui/i18n';
 import { applyTheme } from '@src/ui/theme';
 import { PanelClient, panelTabId } from './client';
-import { Composer, pickModel, sameModel } from './Composer';
+import { Composer, pickModel, sameModel, shortcutOptions } from './Composer';
 import type { LauncherItem, ModelChoice, PendingFile } from './Composer';
 import { attachmentKind, MAX_FILE, MAX_FILES } from '@src/store/attachments';
-import { voiceLanguage, voiceSetup } from '@src/ui/voice';
-import { transcribeAudio } from '@src/llm/transcribe';
-import { newId, putBlob } from '@src/store/conversations';
+import { voiceSender } from '@src/ui/voice';
+import { discardDraftBlobs, newId, putBlob } from '@src/store/conversations';
 import { INITIAL, isActive, reduce } from './state';
 import { Transcript } from './Transcript';
 import { HistoryDrawer } from './History';
@@ -87,6 +96,57 @@ function saveSummary(state: typeof INITIAL) {
   );
 }
 export function App() {
+  const [client, setClient] = useState<PanelClient | null>(null);
+  const [failure, setFailure] = useState<string | null>(null);
+  const [state, dispatch] = useReducer(reduce, INITIAL);
+  // Mode, model and effort chosen before the first message of a new conversation.
+  const [draftMode, setDraftMode] = useState<PermissionMode | null>(null);
+  useEffect(() => {
+    let created: PanelClient | null = null;
+    panelTabId()
+      .then(tabId => {
+        installTestHook(tabId);
+        created = new PanelClient(tabId);
+        created.onEvent(event => {
+          // An export arrives as Markdown for this panel, and is saved as a file.
+          if (event.type === 'export') downloadText(event.filename, event.markdown);
+          dispatch(event);
+        });
+        created.subscribe();
+        setClient(created);
+      })
+      .catch(error => setFailure(String(error)));
+    return () => created?.close();
+  }, []);
+  return (
+    <Workspace
+      key={state.draftId}
+      state={state}
+      client={client}
+      failure={failure}
+      draftMode={draftMode}
+      setDraftMode={setDraftMode}
+      resetDraft={() => dispatch({ type: 'new-draft' })}
+    />
+  );
+}
+
+// Keep the port alive across binds, but never reuse a composer's local state in another conversation.
+function Workspace({
+  state,
+  client,
+  failure,
+  draftMode,
+  setDraftMode,
+  resetDraft,
+}: {
+  state: typeof INITIAL;
+  client: PanelClient | null;
+  failure: string | null;
+  draftMode: PermissionMode | null;
+  setDraftMode: (value: PermissionMode | null) => void;
+  resetDraft: () => void;
+}) {
   useLanguage();
   const settings = useStorage(settingsStorage, DEFAULT_SETTINGS);
   const providers = useStorage(providersStorage, NO_PROVIDERS);
@@ -94,19 +154,15 @@ export function App() {
   const providersRead = useSyncExternalStore(providersStorage.subscribe, () => providersStorage.getSnapshot() !== null);
   const apiKeys = useStorage(keysStorage, NO_KEYS);
   const whatsNew = useWhatsNew();
-  // Voice input: the panel sends the recording to the chosen voice model's provider, with its key.
-  const voice = voiceSetup(settings, providers, apiKeys);
-  const transcribe = voice
-    ? (audio: Uint8Array) => {
-        client?.send({ type: 'voice-used' });
-        return transcribeAudio(voice, audio, { language: voiceLanguage(settings.dictationLanguage) });
-      }
-    : null;
-  const [client, setClient] = useState<PanelClient | null>(null);
-  const [failure, setFailure] = useState<string | null>(null);
-  const [state, dispatch] = useReducer(reduce, INITIAL);
-  // Mode, model and effort chosen before the first message of a new conversation.
-  const [draftMode, setDraftMode] = useState<PermissionMode | null>(null);
+  const transcribe = useMemo(() => {
+    const send = voiceSender(settings, providers, apiKeys);
+    return send
+      ? (audio: Uint8Array) => {
+          client?.send({ type: 'voice-used' });
+          return send(audio);
+        }
+      : null;
+  }, [settings, providers, apiKeys, client]);
   const [draftPair, setDraftPair] = useState<LivePair | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [promptDashboardOpen, setPromptDashboardOpen] = useState(false);
@@ -120,6 +176,7 @@ export function App() {
   }, [settings.customPrompts, settings.activePromptId]);
   const shortcuts = useShortcuts();
   const [autoNotice, setAutoNotice] = useState(false);
+  const [needsTurbo, setNeedsTurbo] = useState(false);
   /** A message held back because it looks like a card number. */
   const [held, setHeld] = useState<string | null>(null);
   /** Tabs picked with @ before the conversation exists; shared with the first message. */
@@ -136,10 +193,15 @@ export function App() {
   // A screenshot of the tab arrives from the worker as a file for the next message.
   const taken = useRef(0);
 
-  useEffect(() => {
-    taken.current = 0;
-    quotesTaken.current = 0;
-  }, [state.conversationId]);
+  const pending = useRef(new Map<string, string | undefined>());
+  const generation = useRef(0);
+  const releaseFiles = useCallback((sent = false) => {
+    generation.current++;
+    for (const preview of pending.current.values()) if (preview?.startsWith('blob:')) URL.revokeObjectURL(preview);
+    if (!sent) void discardDraftBlobs([...pending.current.keys()]).catch(() => undefined);
+    pending.current.clear();
+  }, []);
+  useLayoutEffect(() => () => releaseFiles(), [releaseFiles]);
 
   useEffect(() => {
     const fresh = state.selections.slice(Math.min(quotesTaken.current, state.selections.length));
@@ -149,11 +211,12 @@ export function App() {
   useEffect(() => {
     const fresh = state.attached.slice(Math.min(taken.current, state.attached.length));
     taken.current = state.attached.length;
+    for (const f of fresh) pending.current.set(f.ref.id, f.preview);
     // Never past the cap, even when a screenshot arrives after other files filled the message.
     if (fresh.length) setFiles(current => [...current, ...fresh].slice(0, MAX_FILES));
   }, [state.attached]);
-  const clearFiles = () => {
-    for (const f of files) if (f.preview) URL.revokeObjectURL(f.preview);
+  const clearFiles = (sent = false) => {
+    releaseFiles(sent);
     setFiles([]);
     setAttachError(null);
   };
@@ -163,6 +226,7 @@ export function App() {
    */
   const attach = async (list: File[]) => {
     setAttachError(null);
+    const started = generation.current;
     let room = MAX_FILES - files.length;
     for (const file of list) {
       if (room <= 0) {
@@ -182,17 +246,18 @@ export function App() {
       try {
         await putBlob({ ...ref, conversationId: '', data: file, createdAt: new Date().toISOString() });
       } catch {
+        if (started !== generation.current) return;
         setAttachError(t('composer.attachFailed', { name: file.name }));
         continue;
       }
+      if (started !== generation.current || pending.current.size >= MAX_FILES) {
+        void discardDraftBlobs([ref.id]).catch(() => undefined);
+        return;
+      }
       room--;
-      // Two drops at once each counted the chips before either was added: the cap holds here too.
-      setFiles(current =>
-        [...current, { ref, ...(kind.kind === 'image' ? { preview: URL.createObjectURL(file) } : {}) }].slice(
-          0,
-          MAX_FILES,
-        ),
-      );
+      const preview = kind.kind === 'image' ? URL.createObjectURL(file) : undefined;
+      pending.current.set(ref.id, preview);
+      setFiles(current => [...current, { ref, preview }]);
     }
   };
   useEffect(() => {
@@ -203,44 +268,27 @@ export function App() {
   useEffect(() => void setLanguage(settings.uiLanguage), [settings.uiLanguage]);
   useEffect(() => applyTheme(settings.theme), [settings.theme]);
 
-  useEffect(() => {
-    let created: PanelClient | null = null;
-    panelTabId()
-      .then(tabId => {
-        installTestHook(tabId);
-        created = new PanelClient(tabId);
-        created.onEvent(event => {
-          // An export arrives as Markdown for this panel, and is saved as a file.
-          if (event.type === 'export') downloadText(event.filename, event.markdown);
-          dispatch(event);
-        });
-        created.subscribe();
-        setClient(created);
-      })
-      .catch(error => setFailure(String(error)));
-    return () => created?.close();
-  }, []);
-
+  const conversation = state.conversation;
+  const mode: PermissionMode = conversation?.mode ?? draftMode ?? settings.defaultMode;
+  const chat = mode === 'chat';
+  useEffect(() => setNeedsTurbo(false), [mode, state.conversationId]);
   const models: ModelChoice[] = useMemo(
     () =>
       providers.flatMap(p =>
         p.models
-          .filter(m => !m.noToolCalling)
+          .filter(m => chat || !m.noToolCalling)
           .map(m => {
-            const ref = { providerId: p.id, model: m.name };
+            const ref = { providerId: p.id, model: m.name, destination: modelDestination(p, apiKeys) };
             return { ref, label: `${m.name} · ${p.name}`, name: m.name, capability: capabilityOf(providers, ref) };
           }),
       ),
-    [providers],
+    [providers, chat, apiKeys],
   );
 
-  const conversation = state.conversation;
-  const mode: PermissionMode = conversation?.mode ?? draftMode ?? settings.defaultMode;
-  // The conversation's live pair, the draft of a new chat, or one made from the settings. A model that is no longer
-  // configured falls back to the default model, then to the first one there is.
+  // Defaults are for new tasks. Never silently re-route an existing conversation.
   const fallback = pickModel(models, settings.defaultModel);
   const made = fallback ? makePair(fallback, settings.reasoning, capabilityOf(providers, fallback)) : null;
-  const pair = state.live ?? (!state.conversationId ? draftPair : null) ?? made;
+  const pair = state.conversationId ? state.live : (draftPair ?? made);
   // A new chat makes its pair once, when the settings and providers are read, and holds it as its draft until the first
   // message, even if another tab changes the defaults meanwhile.
   const settingsRead = useSyncExternalStore(settingsStorage.subscribe, () => settingsStorage.getSnapshot() !== null);
@@ -248,7 +296,8 @@ export function App() {
     if (state.conversationId) setDraftPair(null);
     else if (!draftPair && made && settingsRead && providersRead) setDraftPair(made);
   }, [state.conversationId, draftPair, made, settingsRead, providersRead]);
-  const model = pickModel(models, pair?.model, settings.defaultModel);
+  const model =
+    models.find(m => sameModel(m.ref, pair?.model) && m.ref.destination === pair?.model.destination)?.ref ?? null;
   const selected = providers.find(p => p.id === model?.providerId);
   const missingKey =
     selected && ['openai', 'anthropic', 'openrouter', 'gemini'].includes(selected.kind) && !apiKeys[keySlot(selected)];
@@ -273,6 +322,18 @@ export function App() {
    * first switch to Auto explains it once.
    */
   const changeMode = (next: PermissionMode) => {
+    if (chat !== (next === 'chat')) {
+      if (active) return;
+      if (state.conversationId) newChat();
+      setPendingTabs([]);
+      setHeld(null);
+      setQuotes([]);
+      clearFiles();
+      setAutoNotice(false);
+      setDraftMode(next);
+      void settingsStorage.set(s => ({ ...s, defaultMode: next }));
+      return;
+    }
     if (next === 'auto' && !settings.autoNoticeShown) setAutoNotice(true);
     if (state.conversationId) {
       client?.send({ type: 'set-mode', conversationId: state.conversationId, mode: next });
@@ -318,6 +379,7 @@ export function App() {
     setDraftMode(null);
     setDraftPair(null);
     setPendingTabs([]);
+    if (!state.conversationId) resetDraft();
     if (client) client.send({ type: 'new-chat', tabId: client.tabId });
   };
 
@@ -331,15 +393,21 @@ export function App() {
   ): void => {
     if (!client) return;
     // `/compact` compacts the conversation now, or at the next turn boundary of a run.
-    if (text.trim() === '/compact') {
+    if (!chat && text.trim() === '/compact') {
       if (state.conversationId) client.send({ type: 'compact', conversationId: state.conversationId });
       return;
     }
     if (text.trim() === '/new') return newChat();
+    if (held !== text && containsCardNumber(text)) {
+      setHeld(text);
+      return;
+    }
+    setHeld(null);
     if (active && state.conversationId) {
       client.send({
         type: 'queue',
         conversationId: state.conversationId,
+        queueScope: state.queueScope,
         id: crypto.randomUUID(),
         text,
         attachments: [],
@@ -347,47 +415,50 @@ export function App() {
       });
       return;
     }
-    if (held !== text && containsCardNumber(text)) {
-      setHeld(text);
-      return;
-    }
-    setHeld(null);
-    const chosenModel = extra.model && models.some(m => sameModel(m.ref, extra.model)) ? extra.model : model;
+    if (!model) return;
+    const chosenModel =
+      !state.conversationId && extra.model ? (models.find(m => sameModel(m.ref, extra.model))?.ref ?? model) : model;
     startRun({
       type: 'send',
       tabId: client.tabId,
       conversationId: state.conversationId,
       text,
-      attachments: files.map(f => f.ref),
-      context: [
-        ...pendingTabs.map(p => ({ kind: 'tab' as const, tabId: p.tabId })),
-        ...quotes.map(q => ({ kind: 'selection' as const, ...q })),
-      ],
-      mode: extra.mode ?? mode,
+      attachments: chat ? [] : files.map(f => f.ref),
+      context: chat
+        ? []
+        : [
+            ...pendingTabs.map(p => ({ kind: 'tab' as const, tabId: p.tabId })),
+            ...quotes.map(q => ({ kind: 'selection' as const, ...q })),
+          ],
+      mode: chat ? 'chat' : (extra.mode ?? mode),
       model: chosenModel,
       reasoning,
-      ...(extra.startUrl ? { startUrl: extra.startUrl } : {}),
-      ...(extra.shortcut ? { shortcut: true as const } : {}),
+      ...(!chat && extra.startUrl ? { startUrl: extra.startUrl } : {}),
+      ...(!chat && extra.shortcut ? { shortcut: true as const } : {}),
     });
     setPendingTabs([]);
     setQuotes([]);
-    clearFiles();
+    clearFiles(true);
   };
 
   const runShortcut = (s: SavedShortcut) => {
-    if (!model) return;
-    if (!active && s.mode === 'auto' && mode !== 'auto' && !settings.autoNoticeShown) setAutoNotice(true);
-    sendMessage(s.text, active ? {} : { mode: s.mode, model: s.model, startUrl: s.startUrl, shortcut: true });
+    if (!model) return false;
+    const options = shortcutOptions(s, mode, active);
+    setNeedsTurbo(options === null);
+    if (!options) return false;
+    sendMessage(s.text, options);
+    return true;
   };
 
   const onLaunch = (item: LauncherItem) => {
-    if (item.kind === 'shortcut') runShortcut(item.shortcut);
-    else sendMessage(`/${item.command}`);
+    if (item.kind === 'shortcut') return runShortcut(item.shortcut);
+    sendMessage(`/${item.command}`);
+    return true;
   };
 
   const [site, setSite] = useState('');
   useEffect(() => {
-    if (!client) return;
+    if (!client || chat) return;
     let alive = true,
       revision = 0;
     const read = async (id: number) => {
@@ -408,7 +479,7 @@ export function App() {
       alive = false;
       chrome.tabs.onUpdated.removeListener(read);
     };
-  }, [client]);
+  }, [client, chat]);
   if (failure) return <p className="p-4 text-sm text-red-700 dark:text-red-300">{failure}</p>;
   // The quick start above the composer: at most three pinned shortcuts, or the fixed starters.
   const pinned = shortcuts.filter(s => s.pinned).slice(0, 3);
@@ -457,23 +528,25 @@ export function App() {
       </header>
       <div className="scope-line">
         <span className="scope-title">
-          <span className="scope-dot" data-ready={!!site} />
-          {site || 'No web page selected'}
+          <span className="scope-dot" data-ready={!chat && !!site} />
+          {chat ? 'Chat · No page access' : site || 'No web page selected'}
         </span>
-        <button
-          className="persona"
-          aria-label={'System prompt · ' + activePromptName}
-          onClick={() => setPromptDashboardOpen(true)}>
-          <PromptIcon size={14} />
-          <span>{activePromptName}</span>
-          <ChevronIcon size={12} />
-        </button>
+        {!chat && (
+          <button
+            className="persona"
+            aria-label={'System prompt · ' + activePromptName}
+            onClick={() => setPromptDashboardOpen(true)}>
+            <PromptIcon size={14} />
+            <span>{activePromptName}</span>
+            <ChevronIcon size={12} />
+          </button>
+        )}
       </div>
       {active && (
         <div className="run-strip" role="status">
           <span className="pulse" />
           {state.status === 'awaiting_user' ? 'Waiting for your input' : 'Working'}
-          <span>{mode === 'auto' ? 'Turbo' : 'Agent'} · Esc to stop</span>
+          <span>{chat ? 'Chat' : mode === 'auto' ? 'Turbo' : 'Agent'} · Esc to stop</span>
         </div>
       )}
       {confirmNewChat ? (
@@ -515,13 +588,23 @@ export function App() {
               <div className="orbit-print" aria-hidden="true">
                 <i />
               </div>
-              <h2>{!model ? 'Connect a model' : missingKey ? 'Reconnect your key' : 'What’s the goal?'}</h2>
+              <h2>
+                {!model
+                  ? 'Connect a model'
+                  : missingKey
+                    ? 'Reconnect your key'
+                    : chat
+                      ? 'What’s on your mind?'
+                      : 'What’s the goal?'}
+              </h2>
               <p>
                 {!model
                   ? 'Choose a cloud API or local model.'
                   : missingKey
                     ? 'Session keys expire when the browser closes.'
-                    : 'Work across tabs. Steer the task or stop at any time.'}
+                    : chat
+                      ? 'Chat sends text to your model. Switch to Agent in a new thread to use browser tools.'
+                      : 'Work across tabs. Steer the task or stop at any time.'}
               </p>
               {!model || missingKey ? (
                 <button
@@ -534,7 +617,7 @@ export function App() {
                   {!model ? 'Open setup' : 'Add a session key'} →
                 </button>
               ) : null}
-              {model && !missingKey && !whatsNew ? (
+              {!chat && model && !missingKey && !whatsNew ? (
                 <div className="starter-list">
                   <h3 className="mars-caption-label">{pinned.length ? 'Pinned shortcuts' : 'Try a task'}</h3>
                   {starters.map((s, i) => (
@@ -608,6 +691,17 @@ export function App() {
         prompts={state.prompts}
         answer={(promptId, answer) => client?.send({ type: 'answer', promptId, answer })}
       />
+      {!chat &&
+        state.progress &&
+        (active || state.status === 'interrupted' || state.status === 'capped' || state.progress.pending > 0) && (
+          <div role="status" className="px-3 py-1 text-xs">
+            {t('activity.progress', {
+              verified: state.progress.verified,
+              pending: state.progress.pending,
+              remaining: state.progress.remaining,
+            })}
+          </div>
+        )}
       <RunBar
         status={state.status}
         onContinue={() => state.conversationId && startRun({ type: 'continue', conversationId: state.conversationId })}
@@ -624,13 +718,16 @@ export function App() {
           state.conversationId && client?.send({ type: 'unqueue', conversationId: state.conversationId, id: item.id })
         }
       />
-      <TabBar
-        tabs={state.conversationId ? state.tabs : pendingTabs.map(p => ({ ...p, url: '', origin: 'user' as const }))}
-        onUnshare={tabId => {
-          if (state.conversationId) client?.send({ type: 'unshare-tab', conversationId: state.conversationId, tabId });
-          else setPendingTabs(tabs => tabs.filter(p => p.tabId !== tabId));
-        }}
-      />
+      {!chat && (
+        <TabBar
+          tabs={state.conversationId ? state.tabs : pendingTabs.map(p => ({ ...p, url: '', origin: 'user' as const }))}
+          onUnshare={tabId => {
+            if (state.conversationId)
+              client?.send({ type: 'unshare-tab', conversationId: state.conversationId, tabId });
+            else setPendingTabs(tabs => tabs.filter(p => p.tabId !== tabId));
+          }}
+        />
+      )}
       <Composer
         active={active}
         mode={mode}
@@ -642,7 +739,12 @@ export function App() {
           <>
             {whatsNew ? <WhatsNewCard release={whatsNew} /> : null}
 
-            {attachError ? (
+            {needsTurbo && mode === 'ask' && !active ? (
+              <NoticeCard alert title="This shortcut uses Turbo" onClose={() => setNeedsTurbo(false)}>
+                Nothing was sent. To allow routine actions with fewer prompts, select Turbo in the mode menu and run the
+                shortcut again.
+              </NoticeCard>
+            ) : attachError ? (
               <p className="text-xs text-amber-700 dark:text-amber-300" role="alert">
                 {attachError}
               </p>
@@ -657,6 +759,10 @@ export function App() {
                 }}>
                 {t('composer.needModel')}
               </NoticeCard>
+            ) : !model && providersRead && models.length > 0 ? (
+              <p role="status" className="text-xs text-nb-muted">
+                {t('composer.reselect')}
+              </p>
             ) : held ? (
               <p className="text-xs text-amber-700 dark:text-amber-300">
                 {t('composer.cardWarning')}{' '}
@@ -692,27 +798,44 @@ export function App() {
         draft={draft}
         onDraftUsed={() => setDraft('')}
         onSend={sendMessage}
-        shortcuts={shortcuts}
-        onLaunch={onLaunch}
-        files={files}
-        quotes={quotes}
+        shortcuts={chat ? [] : shortcuts}
+        onLaunch={chat ? undefined : onLaunch}
+        files={chat ? [] : files}
+        quotes={chat ? [] : quotes}
         onRemoveQuote={index => setQuotes(current => current.filter((_, i) => i !== index))}
-        transcribe={transcribe}
+        transcribe={chat ? undefined : transcribe}
+        voiceThread={state.conversationId}
         onOpenSettings={section => void chrome.tabs.create({ url: chrome.runtime.getURL(`/options.html#${section}`) })}
-        onAttach={list => void attach(list)}
-        onScreenshot={() =>
-          client?.send({ type: 'screenshot-tab', tabId: client.tabId, conversationId: state.conversationId })
+        onAttach={chat ? undefined : list => void attach(list)}
+        onScreenshot={
+          chat
+            ? undefined
+            : () =>
+                client?.send({
+                  type: 'screenshot-tab',
+                  tabId: client.tabId,
+                  conversationId: state.conversationId,
+                  draftId: state.draftId,
+                })
         }
         onRemoveFile={id => {
+          const preview = pending.current.get(id);
+          if (preview?.startsWith('blob:')) URL.revokeObjectURL(preview);
+          pending.current.delete(id);
+          void discardDraftBlobs([id]).catch(() => undefined);
           setFiles(current => current.filter(f => f.ref.id !== id));
           setAttachError(null);
         }}
         sharedTabs={[client?.tabId ?? -1, ...state.tabs.map(x => x.tabId), ...pendingTabs.map(p => p.tabId)]}
-        onShareTab={tab => {
-          if (state.conversationId)
-            client?.send({ type: 'share-tab', conversationId: state.conversationId, tabId: tab.tabId });
-          else setPendingTabs(tabs => [...tabs, tab]);
-        }}
+        onShareTab={
+          chat
+            ? undefined
+            : tab => {
+                if (state.conversationId)
+                  client?.send({ type: 'share-tab', conversationId: state.conversationId, tabId: tab.tabId });
+                else setPendingTabs(tabs => [...tabs, tab]);
+              }
+        }
         onStop={() => state.conversationId && client?.send({ type: 'stop', conversationId: state.conversationId })}
         onMode={changeMode}
         reasoning={reasoning}

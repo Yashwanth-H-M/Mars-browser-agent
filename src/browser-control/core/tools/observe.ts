@@ -18,8 +18,7 @@ import { compactOps, diffLines, renderDiff } from '../perception/diff';
 import type { FrameRecord } from '../ports';
 import { rememberSecret } from '../redact';
 import { quote } from '../text';
-import { resolveTarget } from '../interaction/resolve';
-import type { ProbeState } from '../../probe';
+import { checkFrameScope, blockedFrames } from '../url-policy';
 
 /** A capture is reused by read-only helpers only right after it, with no action in between. */
 const REUSE_MS = 2_000;
@@ -39,7 +38,10 @@ export async function observeTab(
 ): Promise<Observation> {
   const attachment = await ctx.attach();
   const tab = ctx.tab();
-  const capture = await captureTier1(tab.tabId, attachment.cdp, attachment.topology, tab.capture);
+  const blocked = ctx.session?.urlPolicy?.blocked;
+  const capture = await captureTier1(tab.tabId, attachment.cdp, attachment.topology, tab.capture, blocked);
+  if (blocked !== ctx.session?.urlPolicy?.blocked)
+    throw new LayerError('URL_NOT_ALLOWED', 'Site permissions changed. Observe again.');
   ctx.controller.registry.reconcile(tab.tabId, capture.frames);
   if (capture.frames[0]?.status !== 'captured') {
     ctx.session.known.replace(tab.tabId, []);
@@ -74,7 +76,12 @@ export async function recentObservation(ctx: ToolContext): Promise<Observation> 
     // Reuse only if no frame has loaded a new document since (a reload by the page or the user is not an action).
     const frames = await tab.attachment.topology.frames();
     const loaders = new Map(frames.map(f => [f.frameId, f.loaderId]));
-    if (last.loaders.every(([frameId, loaderId]) => loaders.get(frameId) === loaderId)) return last.observation;
+    if (
+      !blockedFrames(frames, ctx.session?.urlPolicy?.blocked).size &&
+      frames.length === last.loaders.length &&
+      last.loaders.every(([frameId, loaderId]) => loaders.get(frameId) === loaderId)
+    )
+      return last.observation;
   }
   return observeTab(ctx);
 }
@@ -176,10 +183,7 @@ export async function find(ctx: ToolContext, args: FindArgs): Promise<ToolOutcom
   const name = args.name ? cleanQ(args.name) : undefined;
   const text = args.text ? cleanQ(args.text) : undefined;
   const matches = actionableNodes(roots).filter(n => {
-    if (role && n.role.toLowerCase() !== role && n.rawRole.toLowerCase() !== role) {
-      const isEditorMatch = role === 'textbox' && (n.name?.toLowerCase().includes('editor') || n.role === 'textbox');
-      if (!isEditorMatch) return false;
-    }
+    if (role && n.role.toLowerCase() !== role && n.rawRole.toLowerCase() !== role) return false;
     const cleanNName = cleanQ(n.name ?? '');
     const cleanNVal = cleanQ(n.value ?? '');
     const matchName =
@@ -223,194 +227,15 @@ export async function read(
   const tab = ctx.tab();
   const observation = await recentObservation(ctx);
   let roots = observation.tree;
-  let customContent: string | null = null;
+
   if (args.ref) {
     const record = lookupRef(ctx.controller.registry, ctx.session.known, args.ref, tab.tabId);
     const node = findNode(roots, record.frameId, record.backendNodeId);
     if (!node) throw new LayerError('NODE_DETACHED', `Ref ${args.ref} is no longer in the page`);
     roots = [node];
-    try {
-      // 1. Try reading the full editor text from the main execution context via CDP (bypasses isolated world & DOM virtualization)
-      const attachment = await ctx.attach().catch(() => null);
-      if (attachment) {
-        const frames = await attachment.topology.frames().catch(() => []);
-        const frame = frames.find(f => f.frameId === record.frameId) ?? frames[0];
-        if (frame) {
-          const resolved = await attachment.cdp
-            .send<{ object: { objectId?: string } }>(frame.sessionId, 'DOM.resolveNode', {
-              backendNodeId: record.backendNodeId,
-            })
-            .catch(() => null);
-          if (resolved?.object?.objectId) {
-            const evalRes = await attachment.cdp
-              .send<{ result?: { value?: string } }>(frame.sessionId, 'Runtime.callFunctionOn', {
-                objectId: resolved.object.objectId,
-                functionDeclaration: `function() {
-                  try {
-                    // Monaco: global, models, or editors
-                    const monaco = window.monaco || (window.require && window.require('vs/editor/editor.main'));
-                    if (monaco && monaco.editor) {
-                      if (typeof monaco.editor.getEditors === 'function') {
-                        const eds = monaco.editor.getEditors();
-                        for (const ed of eds) {
-                          const dom = ed.getDomNode?.() || ed.getContainerDomNode?.();
-                          if (dom && (dom === this || this.contains(dom) || dom.contains(this))) {
-                            const val = ed.getValue?.();
-                            if (typeof val === 'string' && val.length > 0) return val;
-                          }
-                        }
-                        if (eds.length > 0) {
-                          const val = eds[0].getValue?.();
-                          if (typeof val === 'string' && val.length > 0) return val;
-                        }
-                      }
-                      if (typeof monaco.editor.getModels === 'function') {
-                        const models = monaco.editor.getModels();
-                        if (models.length > 0) {
-                          const val = models[0].getValue?.();
-                          if (typeof val === 'string' && val.length > 0) return val;
-                        }
-                      }
-                    }
-                  } catch (e) {}
-
-                  // React Fiber: props or hooks
-                  try {
-                    const k = Object.keys(this).find(x => x.startsWith('__reactFiber') || x.startsWith('__reactInternalInstance'));
-                    if (k) {
-                      let curr = this[k];
-                      let d = 0;
-                      while (curr && d < 25) {
-                        const p = curr.memoizedProps;
-                        if (p) {
-                          if (typeof p.value === 'string' && p.value.length > 0) return p.value;
-                          if (typeof p.defaultValue === 'string' && p.defaultValue.length > 0) return p.defaultValue;
-                          if (typeof p.initialValue === 'string' && p.initialValue.length > 0) return p.initialValue;
-                          if (typeof p.code === 'string' && p.code.length > 0) return p.code;
-                        }
-                        let hook = curr.memoizedState;
-                        while (hook) {
-                          const inst = hook.memoizedState?.current || hook.baseState?.current || hook.memoizedState;
-                          if (inst) {
-                            if (typeof inst.getValue === 'function') {
-                              const val = inst.getValue();
-                              if (typeof val === 'string' && val.length > 0) return val;
-                            }
-                            if (typeof inst.getModel === 'function') {
-                              const val = inst.getModel()?.getValue?.();
-                              if (typeof val === 'string' && val.length > 0) return val;
-                            }
-                          }
-                          hook = hook.next;
-                        }
-                        curr = curr.return;
-                        d++;
-                      }
-                    }
-                  } catch (e) {}
-
-                  // Ace editor
-                  try {
-                    const ace = this.env?.editor || (this.closest('.ace_editor') || this.querySelector('.ace_editor'))?.env?.editor || (window.ace && window.ace.edit(this));
-                    if (ace && typeof ace.getValue === 'function') {
-                      const val = ace.getValue();
-                      if (typeof val === 'string' && val.length > 0) return val;
-                    }
-                  } catch (e) {}
-
-                  // CodeMirror 5
-                  try {
-                    const cm = this.CodeMirror || (this.closest('.CodeMirror') || this.querySelector('.CodeMirror'))?.CodeMirror;
-                    if (cm && typeof cm.getValue === 'function') {
-                      const val = cm.getValue();
-                      if (typeof val === 'string' && val.length > 0) return val;
-                    }
-                  } catch (e) {}
-
-                  // CodeMirror 6
-                  try {
-                    const cmView = this.cmView || (this.closest('.cm-editor') || this.querySelector('.cm-editor'))?.cmView;
-                    if (cmView?.view?.state?.doc) {
-                      const val = cmView.view.state.doc.toString();
-                      if (typeof val === 'string' && val.length > 0) return val;
-                    }
-                  } catch (e) {}
-
-                  return null;
-                }`,
-                returnByValue: true,
-              })
-              .catch(() => null);
-
-            await attachment.cdp
-              .send(frame.sessionId, 'Runtime.releaseObject', { objectId: resolved.object.objectId })
-              .catch(() => null);
-
-            if (
-              evalRes?.result?.value &&
-              typeof evalRes.result.value === 'string' &&
-              evalRes.result.value.trim().length > 0
-            ) {
-              customContent = evalRes.result.value;
-            }
-          }
-
-          // Global evaluate fallback in main world if callFunctionOn didn't locate the editor model
-          if (!customContent) {
-            const globalEval = await attachment.cdp
-              .send<{ result?: { value?: string } }>(frame.sessionId, 'Runtime.evaluate', {
-                expression: `(function() {
-                  try {
-                    const m = window.monaco || (window.require && window.require('vs/editor/editor.main'));
-                    if (m && m.editor) {
-                      const eds = m.editor.getEditors ? m.editor.getEditors() : [];
-                      if (eds.length > 0 && typeof eds[0].getValue === 'function') {
-                        const v = eds[0].getValue();
-                        if (v && v.length > 0) return v;
-                      }
-                      const models = m.editor.getModels ? m.editor.getModels() : [];
-                      if (models.length > 0 && typeof models[0].getValue === 'function') {
-                        const v = models[0].getValue();
-                        if (v && v.length > 0) return v;
-                      }
-                    }
-                  } catch (e) {}
-                  return null;
-                })()`,
-                returnByValue: true,
-              })
-              .catch(() => null);
-            if (
-              globalEval?.result?.value &&
-              typeof globalEval.result.value === 'string' &&
-              globalEval.result.value.trim().length > 0
-            ) {
-              customContent = globalEval.result.value;
-            }
-          }
-        }
-      }
-
-      // 2. Fallback to probe state
-      if (!customContent) {
-        const target = await resolveTarget(ctx, { ref: args.ref }).catch(() => null);
-        if (target && tab.probe) {
-          const state = await tab.probe.call<ProbeState>(target.frame, target.objectId, 'state').catch(() => null);
-          if (state?.value && state.value.trim().length > 0) {
-            const isEditor = await tab.probe
-              .call<boolean>(target.frame, target.objectId, 'isEditor')
-              .catch(() => false);
-            if (isEditor || state.value.length > 30 || state.value.includes('\n')) {
-              customContent = state.value;
-            }
-          }
-        }
-      }
-    } catch {
-      // fallback to renderContent
-    }
   }
-  const content = customContent ?? renderContent(roots, args.format ?? 'markdown');
+  // Render only the masked observation. Page globals and raw field state have no reference boundary.
+  const content = renderContent(roots, args.format ?? 'markdown');
   const offset = args.offset ?? 0;
   const { text, remaining } = sliceContent(content, offset, args.maxChars ?? 20_000);
   const notices = remaining ? [`… ${remaining} more characters; continue with offset ${offset + text.length}.`] : [];
@@ -427,6 +252,7 @@ export async function screenshot(ctx: ToolContext, args: ScreenshotArgs): Promis
   const tab = ctx.tab();
   const { cdp } = attachment;
   const frames = await attachment.topology.frames();
+  checkFrameScope(frames, ctx.session?.urlPolicy?.blocked);
   const scroll = await scrollOffset(cdp, undefined);
   let clip: { x: number; y: number; width: number; height: number } | undefined;
   let origin = { x: scroll.x, y: scroll.y };
@@ -448,6 +274,8 @@ export async function screenshot(ctx: ToolContext, args: ScreenshotArgs): Promis
   // The outline says which field values are masked; the image hides the same ones.
   const observation = await recentObservation(ctx);
   const shot = await attachment.page.screenshot({ fullPage: !args.ref && args.fullPage, clip });
+  if (ctx.session?.urlPolicy?.blocked?.length)
+    checkFrameScope(await attachment.topology.frames(), ctx.session.urlPolicy.blocked);
   // A clipped image is as wide as its clip. A viewport image is as wide as the viewport with its scrollbar, which
   // the layout viewport of Page.getLayoutMetrics leaves out, so that width is read in the page (the probe).
   let cssWidth = clip?.width;
@@ -460,6 +288,8 @@ export async function screenshot(ctx: ToolContext, args: ScreenshotArgs): Promis
   let base64 = shot.base64;
   try {
     const hidden = [...hiddenNodes(observation.tree), ...observation.unplaced];
+    if (hidden.length && (!Number.isFinite(scale) || scale <= 0 || !Number.isFinite(cssWidth) || cssWidth <= 0))
+      throw new Error('Invalid image scale.');
     base64 = await blankBoxes(base64, await boxesOf(ctx, hidden, frames, origin, true), scale);
   } catch (error) {
     // The next screenshot captures afresh rather than reuse an observation the page has moved on from.
@@ -496,19 +326,17 @@ export async function screenshot(ctx: ToolContext, args: ScreenshotArgs): Promis
 function hiddenNodes(roots: ONode[]): Array<{ frameId: string; backendNodeId: number }> {
   const out: Array<{ frameId: string; backendNodeId: number }> = [];
   const walk = (n: ONode) => {
-    if ((n.masked || n.unseen) && n.backendNodeId !== undefined)
+    if (n.masked || n.unseen) {
+      if (n.backendNodeId === undefined) throw new Error('Missing mask target.');
       out.push({ frameId: n.frameId, backendNodeId: n.backendNodeId });
+    }
     n.children.forEach(walk);
   };
   roots.forEach(walk);
   return out;
 }
 
-/**
- * The boxes of the given nodes in CSS pixels relative to the image's top-left. With `required` (the nodes a
- * screenshot paints over), a node without a box is checked; if it has left the document due to dynamic re-renders,
- * it is safely ignored so capture completes cleanly.
- */
+/** Labels may be skipped. A missing redaction box cannot prove that the captured pixels were safe. */
 async function boxesOf<T extends { frameId: string; backendNodeId: number; ref?: string }>(
   ctx: ToolContext,
   nodes: T[],
@@ -521,19 +349,24 @@ async function boxesOf<T extends { frameId: string; backendNodeId: number; ref?:
   const boxes = await Promise.all(
     nodes.map(async e => {
       const frame = frames.find(f => f.frameId === e.frameId);
-      if (!frame) return null;
+      if (!frame) {
+        if (required) throw new Error('Missing mask frame.');
+        return null;
+      }
       const quad = await topLevelQuad(attachment.cdp, frames, frame, e.backendNodeId, root =>
         ctx.tab().probe!.callGlobal(root, 'viewport'),
       ).catch(() => null);
       if (!quad) {
-        if (required && !(await inDocument(ctx, frame, e.backendNodeId))) {
-          console.debug?.(
-            `[boxesOf] a masked element (backendNodeId ${e.backendNodeId}) left the document after capture; skipping box`,
-          );
-        }
+        if (required) throw new Error('Missing mask bounds.');
         return null;
       }
       const b = quadBounds(quad);
+      if (
+        required &&
+        (!(b.width > 0 && b.height > 0) ||
+          ![b.x, b.y, b.width, b.height, scroll.x, scroll.y, origin.x, origin.y].every(Number.isFinite))
+      )
+        throw new Error('Invalid mask bounds.');
       return {
         ref: e.ref ?? '',
         x: b.x + scroll.x - origin.x,
@@ -544,30 +377,4 @@ async function boxesOf<T extends { frameId: string; backendNodeId: number; ref?:
     }),
   );
   return boxes.filter((b): b is NonNullable<typeof b> => b !== null && b.width > 0 && b.height > 0);
-}
-
-/** Whether a node is still in its frame's document (read in the probe's world, which the page cannot change). */
-async function inDocument(ctx: ToolContext, frame: FrameRecord, backendNodeId: number): Promise<boolean> {
-  const probe = ctx.tab().probe;
-  if (!probe) return false;
-  let objectId: string;
-  try {
-    objectId = await probe.resolve(frame, backendNodeId);
-  } catch {
-    return false;
-  }
-  try {
-    const { result } = await (
-      await ctx.attach()
-    ).cdp.send<{ result: { value?: unknown } }>(frame.sessionId, 'Runtime.callFunctionOn', {
-      objectId,
-      functionDeclaration: 'function () { return this.isConnected; }',
-      returnByValue: true,
-    });
-    return result.value === true;
-  } catch {
-    return false;
-  } finally {
-    await probe.release(frame, objectId);
-  }
 }

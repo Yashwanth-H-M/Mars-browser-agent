@@ -3,7 +3,7 @@
 // never dispatched before its intent is on disk), the tool result when it returns, with the layer's structured result
 // beside the text the model saw.
 import type { Result } from '@src/browser-control';
-import { appendEntry, getRun, putRun } from '@src/store/conversations';
+import { appendEntry, patchRun } from '@src/store/conversations';
 import type {
   Entry,
   EntryOf,
@@ -12,6 +12,7 @@ import type {
   PermissionMode,
   RunRecord,
   StoredMessage,
+  ToolCheckpoint,
 } from '@src/store/types';
 
 /** The fixed label of a note from the extension. */
@@ -26,7 +27,7 @@ export function note(text: string): string {
  * The structured result kept with a tool result: everything the loop's code reads (verification debt, the activity
  * block, the ledger), without the bulk the model already has as text (outlines, screenshots).
  */
-export function storedResult(result: Result): unknown {
+export function storedResult(result: Result, sharedReadOf?: string): unknown {
   const data = result.data as Record<string, unknown> | undefined;
   const lean =
     data && typeof data === 'object'
@@ -34,6 +35,7 @@ export function storedResult(result: Result): unknown {
       : data;
   return {
     ok: result.ok,
+    ...(sharedReadOf ? { sharedReadOf } : {}),
     ...(result.error ? { error: result.error } : {}),
     ...(result.receipt ? { receipt: result.receipt } : {}),
     ...(result.page
@@ -59,7 +61,10 @@ export class RunWriter {
     readonly runId: string,
   ) {}
 
-  message(message: StoredMessage, options: { meta?: MessageMeta; id?: string; result?: unknown } = {}) {
+  message(
+    message: StoredMessage,
+    options: { meta?: MessageMeta; id?: string; result?: unknown; checkpoint?: ToolCheckpoint } = {},
+  ) {
     return appendEntry(
       this.conversationId,
       {
@@ -68,7 +73,7 @@ export class RunWriter {
         ...(options.result !== undefined ? { result: options.result } : {}),
         ...(options.meta ? { meta: { ...options.meta, runId: this.runId } } : {}),
       },
-      { id: options.id },
+      { id: options.id, checkpoint: options.checkpoint },
     );
   }
 
@@ -97,9 +102,9 @@ export class RunWriter {
     });
   }
 
-  /** Written, and awaited, before the call runs. */
-  intent(toolCallId: string, tool: string, args: unknown): Promise<EntryOf<'intent'>> {
-    return appendEntry(this.conversationId, { type: 'intent', toolCallId, tool, args });
+  /** Recovery needs the call ID, never a second copy of the payload. Keep the legacy entry shape. */
+  intent(toolCallId: string, tool: string, _args: unknown): Promise<EntryOf<'intent'>> {
+    return appendEntry(this.conversationId, { type: 'intent', toolCallId, tool, args: null });
   }
 
   toolResult(
@@ -109,10 +114,11 @@ export class RunWriter {
     isError: boolean,
     result?: unknown,
     image?: { data: string; mediaType: string; note: string; thumb?: string },
+    checkpoint?: ToolCheckpoint,
   ) {
     const parts: MessagePart[] = [{ type: 'tool-result', toolCallId, toolName, text, isError }];
     if (image) parts.push({ type: 'image', ...image });
-    return this.message({ role: 'tool', parts }, { result });
+    return this.message({ role: 'tool', parts }, { result, checkpoint });
   }
 
   ui(kind: EntryOf<'ui'>['kind'], data: unknown) {
@@ -125,11 +131,7 @@ export class RunWriter {
 
   /** Updates the run record with a patch, keeping what is not in it. */
   async run(patch: Partial<RunRecord>): Promise<RunRecord | undefined> {
-    const current = await getRun(this.conversationId);
-    if (!current || current.runId !== this.runId) return current;
-    const next = { ...current, ...patch };
-    await putRun(next);
-    return next;
+    return patchRun(this.conversationId, this.runId, patch);
   }
 }
 

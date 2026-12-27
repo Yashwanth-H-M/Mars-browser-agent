@@ -1,5 +1,5 @@
 // The panel's state, built only from the worker's events.
-import type { Conversation, LivePair, QueuedMessage, RunStatus } from '@src/store/types';
+import type { Conversation, GoalProgress, LivePair, QueuedMessage, RunStatus } from '@src/store/types';
 import type {
   AttachmentRef,
   ConversationSummary,
@@ -12,6 +12,8 @@ import type {
 
 export interface PanelState {
   loaded: boolean;
+  /** Changes even when a panel returns from B to A. */
+  draftId: number;
   conversationId: string | null;
   conversation: Conversation | null;
   /** The conversation's live model and effort; null when it has none and the panel makes one. */
@@ -22,6 +24,8 @@ export interface PanelState {
   reason?: string;
   /** When the latest run began: the live elapsed time of the activity block. */
   startedAt?: string;
+  queueScope?: string;
+  progress?: GoalProgress;
   queue: QueuedMessage[];
   /** Queued messages given back on Stop, for the composer. */
   returned: QueuedMessage[];
@@ -38,6 +42,7 @@ export interface PanelState {
 
 export const INITIAL: PanelState = {
   loaded: false,
+  draftId: 0,
   conversationId: null,
   conversation: null,
   live: null,
@@ -84,13 +89,22 @@ function updateRow(entries: DisplayEntry[], messageId: string, row: ToolRow): Di
   ];
 }
 
-export function reduce(state: PanelState, event: PanelEvent): PanelState {
+export function reduce(state: PanelState, event: PanelEvent | { type: 'new-draft' }): PanelState {
+  if (
+    (event.type === 'selection' || event.type === 'attached' || event.type === 'queue' || event.type === 'snapshot') &&
+    event.conversationId !== state.conversationId
+  )
+    return state;
+  if (event.type === 'attached' && event.draftId !== state.draftId) return state;
   switch (event.type) {
+    case 'new-draft':
+      return { ...state, draftId: state.draftId + 1, attached: [], selections: [], returned: [] };
     case 'bound':
       return event.conversationId === state.conversationId
         ? state
-        : { ...INITIAL, conversationId: event.conversationId };
+        : { ...INITIAL, conversationId: event.conversationId, draftId: state.draftId + 1 };
     case 'snapshot':
+      if ((event.conversation?.id ?? null) !== state.conversationId) return state;
       return {
         ...state,
         loaded: true,
@@ -101,6 +115,8 @@ export function reduce(state: PanelState, event: PanelEvent): PanelState {
         status: event.status,
         reason: event.reason,
         startedAt: event.startedAt,
+        progress: event.progress,
+        queueScope: event.queueScope,
         queue: event.queue,
         prompts: event.prompts,
         streaming: event.streaming ?? null,
@@ -121,15 +137,31 @@ export function reduce(state: PanelState, event: PanelEvent): PanelState {
     case 'tool_execution_start':
     case 'tool_execution_update':
     case 'tool_execution_end':
-      return { ...state, entries: updateRow(state.entries, event.messageId, event.row) };
+      return {
+        ...state,
+        entries: updateRow(state.entries, event.messageId, event.row),
+        progress: event.type === 'tool_execution_end' ? event.progress : state.progress,
+      };
     case 'conversation':
       return event.conversation.id === state.conversationId ? { ...state, conversation: event.conversation } : state;
     case 'live':
       return event.conversationId === state.conversationId ? { ...state, live: event.pair } : state;
     case 'run_status':
-      return { ...state, status: event.status, reason: event.reason, startedAt: event.startedAt ?? state.startedAt };
+      return {
+        ...state,
+        status: event.status,
+        reason: event.reason,
+        startedAt: event.startedAt ?? state.startedAt,
+        progress: event.progress,
+        queueScope: event.queueScope,
+      };
     case 'queue':
-      return { ...state, queue: event.items, returned: event.returned ?? state.returned };
+      return {
+        ...state,
+        queueScope: event.queueScope ?? state.queueScope,
+        queue: event.items,
+        returned: event.returned ?? state.returned,
+      };
     case 'prompt_open':
       return { ...state, prompts: [...state.prompts.filter(p => p.id !== event.prompt.id), event.prompt] };
     case 'prompt_closed':

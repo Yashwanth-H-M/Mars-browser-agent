@@ -377,6 +377,7 @@ export class Controller {
             attachment,
             url => this.allowedFor(tabId)(url),
             () => this.#policiesFor(tabId).some(hasLists),
+            url => this.#policiesFor(tabId).some(policy => isBlockedSite(url, policy.blocked)),
           );
           await state.guard.sync();
           return attachment;
@@ -401,6 +402,7 @@ export class Controller {
 
   /** Re-applies layer 3 to every attached tab after a policy changed. */
   async syncPolicies(): Promise<void> {
+    for (const state of this.#tabs.values()) state.last = undefined;
     await Promise.all([...this.#tabs.values()].map(state => state.guard?.sync().catch(() => undefined)));
   }
 

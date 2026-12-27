@@ -5,9 +5,9 @@
 import { LayerError } from '../../protocol/errors';
 import type { GuardReport } from '../../probe';
 import type { ToolContext } from '../controller';
-import type { CdpPort, FrameRecord } from '../ports';
+import type { CdpPort, FrameRecord, TabAttachment } from '../ports';
 import type { Point } from '../geometry';
-import { assertAsShown } from './resolve';
+import { assertAsShown, assertDispatchScope } from './resolve';
 import type { ResolvedTarget } from './resolve';
 import { afterInput, assertJudged } from './gate';
 import type { GateResult } from './gate';
@@ -190,6 +190,7 @@ function intercepted(
  */
 async function releaseHeld(
   ctx: ToolContext,
+  attachment: TabAttachment,
   target: ResolvedTarget,
   gate: GateResult | undefined,
   release: () => Promise<unknown>,
@@ -203,17 +204,18 @@ async function releaseHeld(
     // The handle of the call that pressed was released when that call returned.
     objectId = await probe.resolve(target.frame, target.record.backendNodeId);
     await stillJudged(ctx, { ...target, objectId }, gate);
+    await assertDispatchScope(ctx, attachment, target);
   } catch (error) {
     changed = (error instanceof Error ? error.message : String(error)).replace(/ Nothing was dispatched\.$/, '');
   } finally {
     if (objectId) await probe.release(target.frame, objectId);
   }
-  if (changed === undefined) {
+  if (changed === undefined && !ctx.signal?.aborted && tab.attachment === attachment && ctx.session.hasTab(tab.tabId)) {
     await release();
     return undefined;
   }
-  await sendWithheld(tab, 'pointer', release).catch(() => false);
-  return `The click on ${target.description} that opened the dialog was not completed: ${changed} Its release was withheld from the page.`;
+  if (tab.attachment === attachment) await sendWithheld(tab, 'pointer', release).catch(() => false);
+  return `The click on ${target.description} was interrupted. ${changed ?? 'Scope or permission changed.'} Check its outcome before continuing.`;
 }
 
 /**
@@ -226,9 +228,14 @@ export async function dispatchClick(
   point: Point,
   options: ClickOptions,
 ): Promise<PointerOutcome> {
-  const { cdp } = await ctx.attach();
+  const attachment = await ctx.attach();
+  const { cdp } = attachment;
   const tab = ctx.tab();
   const ancestors = await armGuards(ctx, target);
+  const check = async () => {
+    await stillJudged(ctx, target, options.gate);
+    await assertDispatchScope(ctx, attachment, target);
+  };
   const dialog = watchDialog(cdp);
   const base = { x: point.x, y: point.y, modifiers: modifierMask(options.modifiers), button: options.button ?? 'left' };
   const count = options.count ?? 1;
@@ -244,6 +251,7 @@ export async function dispatchClick(
   }
   let dispatched: boolean | 'unknown' = false;
   try {
+    await assertDispatchScope(ctx, attachment, target);
     await cdp.send(undefined, 'Input.dispatchMouseEvent', {
       type: 'mouseMoved',
       x: point.x,
@@ -256,7 +264,7 @@ export async function dispatchClick(
         clickCount === 1
           ? 'The pointer was moved over it; no press was sent.'
           : `${clickCount - 1} of ${count} clicks were sent; the rest was not.`;
-      const before = await unlessDialog(stillJudged(ctx, target, options.gate), dialog.opened).catch(error => {
+      const before = await unlessDialog(check(), dialog.opened).catch(error => {
         throw afterInput(error, true, sent);
       });
       if (before) {
@@ -270,11 +278,24 @@ export async function dispatchClick(
         cdp.send(undefined, 'Input.dispatchMouseEvent', { ...base, type: 'mouseReleased', clickCount });
       // The release goes out after the dialog closes (handle_dialog), so the sequence is not left half done.
       const hold = (opened: DialogInfo): PointerOutcome => {
-        tab.pendingRelease = () => releaseHeld(ctx, target, options.gate, release);
+        tab.pendingRelease = () => releaseHeld(ctx, attachment, target, options.gate, release);
         return { dispatched, dialog: opened };
       };
       if ('dialog' in press) return hold(press.dialog);
       if (dialog.current) return hold(dialog.current);
+      // Press handlers can replace the document, change the action or trigger Stop.
+      try {
+        const opened = await unlessDialog(check(), dialog.opened);
+        if (opened) return hold(opened);
+      } catch (error) {
+        if (tab.attachment === attachment) await sendWithheld(tab, 'pointer', release).catch(() => false);
+        const reason = error instanceof LayerError ? error.code : 'TARGET_CHANGED';
+        throw new LayerError(
+          reason,
+          'The press was sent, but the release was blocked. Inspect the result before retrying.',
+          { delivered: 'unknown' },
+        );
+      }
       const released = await sendRaced(cdp, { ...base, type: 'mouseReleased', clickCount }, dialog.opened);
       if ('dialog' in released) return hold(released.dialog);
     }

@@ -169,6 +169,24 @@ export function keySlot(p: Pick<ProviderConfig, 'id' | 'kind' | 'baseUrl'>) {
 }
 export const keysStorage = createStorage<Record<string, string>>('nb.keys', {}, { area: 'session', liveUpdate: true });
 
+/** A random, non-secret session generation binds a selection to the account that was chosen.
+ * Store it with the credential in the same session write. Never derive an identifier from key bytes. */
+export function modelDestination(provider: ProviderConfig, keys: Record<string, string>): string {
+  const slot = keySlot(provider);
+  const generation = keys['generation:' + slot] ?? (keys[slot] ? 'legacy' : '');
+  return generation ? slot + '#' + generation : slot;
+}
+
+export async function setSessionKey(provider: ProviderConfig, value: string, signal?: AbortSignal): Promise<void> {
+  const slot = keySlot(provider);
+  const keys = await keysStorage.get();
+  signal?.throwIfAborted();
+  const next = { ...keys, ['generation:' + slot]: crypto.randomUUID() };
+  if (value) next[slot] = value;
+  else delete next[slot];
+  await keysStorage.set(next);
+}
+
 export const LOCAL_KINDS: ReadonlySet<ProviderKind> = new Set(['ollama', 'lmstudio']);
 
 /**

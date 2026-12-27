@@ -52,6 +52,15 @@ describe('run records', () => {
     expect(last[0].text).toBe(note('the user acted on tab 12; observe before acting'));
   });
 
+  it('keeps the write-ahead marker without duplicating the tool payload in history', async () => {
+    const c = await createConversation({ mode: 'ask' });
+    const w = new RunWriter(c.id, 'r1');
+    await w.intent('write', 'set', { value: 'SYNTHETIC_PRIVATE_FIELD' });
+    const branch = await activeBranch(c.id);
+    expect(branch[0]).toMatchObject({ type: 'intent', toolCallId: 'write', tool: 'set' });
+    expect(JSON.stringify(branch)).not.toContain('SYNTHETIC_PRIVATE_FIELD');
+  });
+
   it('keeps the structured result lean: no screenshot bytes, no outline', () => {
     const lean = storedResult({
       ok: true,
@@ -101,7 +110,12 @@ describe('run records', () => {
     };
     await putRun({ ...base, runId: 'r2' });
     expect(await new RunWriter(c.id, 'r1').run({ status: 'done' })).toMatchObject({ runId: 'r2', status: 'running' });
-    await new RunWriter(c.id, 'r2').run({ status: 'done', outcome: 'success' });
+    const writer = new RunWriter(c.id, 'r2');
+    const steering = [{ id: 'q', text: 'change direction', at: '', attachments: [] }];
+    const debt = [{ toolCallId: 'a', label: 'click', tabId: 7, state: 'open' as const }];
+    await Promise.all([writer.run({ steering }), writer.run({ debt })]);
+    expect(await getRun(c.id)).toMatchObject({ steering, debt });
+    await writer.run({ status: 'done', outcome: 'success' });
     expect(await getRun(c.id)).toMatchObject({ status: 'done', outcome: 'success' });
   });
 });

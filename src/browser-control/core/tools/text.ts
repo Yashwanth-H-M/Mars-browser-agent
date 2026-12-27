@@ -69,24 +69,13 @@ function receiptOf(
  * The read-back of a text value: equal is met; a difference is reported, not a failure. A field that cannot
  * be read (the submission navigated, or the field is gone) is not_checked: nothing was read, so nothing differs.
  */
-function readBack(wanted: string, got: string | null, masked: boolean): ActionReceipt['postcondition'] {
+export function readBack(wanted: string, got: string | null, masked: boolean): ActionReceipt['postcondition'] {
   if (got === null) return { status: 'not_checked', detail: 'the value could not be read back' };
   if (masked) return { status: got === wanted ? 'met' : 'unmet', detail: 'value is masked' };
   if (got === wanted) return { status: 'met', detail: `read back ${quote(got)}` };
-  const normGot = got
-    .replace(/\r\n/g, '\n')
-    .replace(/[ \t]+$/gm, '')
-    .trim();
-  const normWanted = wanted
-    .replace(/\r\n/g, '\n')
-    .replace(/[ \t]+$/gm, '')
-    .trim();
-  if (
-    normGot === normWanted ||
-    (normWanted.length > 30 && (normGot.includes(normWanted) || normWanted.includes(normGot)))
-  ) {
+  // Textareas normalize CRLF. Neither a substring nor an empty field verifies a longer value.
+  if (got.replace(/\r\n/g, '\n') === wanted.replace(/\r\n/g, '\n'))
     return { status: 'met', detail: `read back ${quote(got)}` };
-  }
   return { status: 'unmet', detail: `read back ${quote(got ?? '')}, requested ${quote(wanted)}` };
 }
 
@@ -289,13 +278,27 @@ async function enterOn(
   );
 }
 
-/** Merges the built-in read-back with an explicit expectation: the expectation wins when given. */
+/** Verify the bound element after its listeners ran, before the submit key. */
+function requireValue(matches: boolean): void {
+  if (!matches)
+    throw new LayerError('STATE_UNCHANGED', 'Field value could not be verified. Enter was not sent.', {
+      delivered: true,
+    });
+}
+function sameOptions(live: SelectedOption[] | null, requested: SelectedOption[]) {
+  return (
+    !!live &&
+    live.length === requested.length &&
+    requested.every(r => live.some(l => r.index === l.index && r.value === l.value))
+  );
+}
+/** An explicit page check must never override a failed field check. */
 function postcondition(
   builtIn: ActionReceipt['postcondition'],
   expected: ActionReceipt['postcondition'] | undefined,
   hasExpect: boolean,
 ): ActionReceipt['postcondition'] {
-  return hasExpect ? expected : builtIn;
+  return hasExpect && builtIn?.status === 'met' ? expected : builtIn;
 }
 
 async function setText(
@@ -396,6 +399,8 @@ async function setText(
         if (dialog && args.submit) interrupted(ctx, dialog, 'the value was inserted; Enter was not sent.');
         if (dialog) return { dialog };
         if (!args.submit) return {};
+        const live = await stateOf(ctx, target).catch(() => null);
+        requireValue(!!live?.connected && readBack(value, live.value, true)?.status === 'met');
         await recheck(
           ctx,
           judgedOf(target, 'set', gate),
@@ -411,7 +416,7 @@ async function setText(
   const stillMasked = masked || (state ? sensitive(target, state) : false);
   const receipt = receiptOf('set', target, 'insert-text', {
     postcondition: postcondition(
-      readBack(value, state?.value ?? null, stillMasked),
+      readBack(value, state?.connected ? state.value : null, stillMasked),
       evidence.postcondition,
       !!args.expect,
     ),
@@ -468,7 +473,7 @@ async function setToggle(
     ...(evidence.downloads ? { downloads: evidence.downloads } : {}),
     postcondition: postcondition(
       {
-        status: after?.checked === wanted ? 'met' : 'not_checked',
+        status: after?.connected && after.checked === wanted ? 'met' : 'not_checked',
         detail: `${after?.checked ? 'checked' : 'unchecked'}`,
       },
       evidence.postcondition,
@@ -505,6 +510,12 @@ async function setSelect(
     ctx.tab().actionSeq++;
     requested = result.requested ?? [];
     if (!args.submit) return {};
+    const state = await stateOf(ctx, target).catch(() => null);
+    const live = await ctx
+      .tab()
+      .probe!.call<SelectedOption[]>(target.frame, target.objectId, 'selectedOptions')
+      .catch(() => null);
+    requireValue(!!state?.connected && sameOptions(live, requested));
     return enterOn(ctx, target, gate, 'The option was selected; Enter was not sent.');
   });
   // A change handler may have made the select sensitive (a one-time-code field): what it was before and what it is
@@ -518,7 +529,7 @@ async function setSelect(
     .probe!.call<SelectedOption[]>(target.frame, target.objectId, 'selectedOptions')
     .catch(() => null);
   const id = (o: SelectedOption) => `${o.index}|${o.value}`;
-  const same = !!live && live.length === requested.length && requested.every(r => live.some(l => id(l) === id(r)));
+  const same = !!now?.connected && sameOptions(live, requested);
   const shown = [...(live ?? []), ...requested];
   const sharedLabel = shown.some(a => shown.some(b => a.label === b.label && id(a) !== id(b)));
   const quoted = (options: SelectedOption[]) => options.map(o => quotedOption(o, masked, sharedLabel)).join(', ');
@@ -554,6 +565,8 @@ async function setNative(
     ctx.tab().actionSeq++;
     got = await ctx.tab().probe!.call<string>(target.frame, target.objectId, 'setNativeValue', value);
     if (!args.submit) return {};
+    const live = await stateOf(ctx, target).catch(() => null);
+    requireValue(!!live?.connected && live.value === value);
     return enterOn(ctx, target, gate, 'The value was set; Enter was not sent.');
   });
   // Read back after settle: a handler may put the value back, at once or later.
@@ -565,7 +578,7 @@ async function setNative(
     newTab: evidence.newTab,
     ...(evidence.downloads ? { downloads: evidence.downloads } : {}),
     postcondition: postcondition(
-      after
+      after?.connected
         ? readBack(value, after.value, masked)
         : {
             status: 'not_checked',
@@ -863,12 +876,14 @@ export async function type(ctx: ToolContext, args: TypeArgs): Promise<ToolOutcom
   // Typing presses a key for "\n", "\r" and " ": they submit or activate like press Enter or Space.
   const modeOf = (state: ProbeState) => typedMode(args.text, !!args.submit, state);
   const chars = [...args.text];
+  // Keep newlines literal. A long insertion has one guarded delivery, not one per character.
+  const insert = /[\r\n]/.test(args.text) || (chars.length > 50 && !!args.target);
   const options: KeyGuardOptions = {
     delivered: false,
     progress: arrived =>
       arrived === 0
         ? 'No text reached it.'
-        : arrived < chars.length
+        : !insert && arrived < chars.length
           ? `${arrived} of ${chars.length} characters reached it; the rest was not sent.`
           : args.submit
             ? 'All the text reached it; Enter was not sent.'
@@ -942,89 +957,48 @@ export async function type(ctx: ToolContext, args: TypeArgs): Promise<ToolOutcom
           'Space was pressed; its release was withheld from the page, and the rest was not sent.',
           'releasing Space',
         ));
-    // One character at a time, each checked by the guard before it is sent.
     const { evidence } = await withEvidence(ctx, target, args.expect, { masked }, () =>
       withKeyGuard(ctx, arm, judgeRelease, async keys => {
         ctx.tab().actionSeq++;
-        if (args.text.includes('\n') || (chars.length > 50 && target)) {
+        const checkStop = (delivered: boolean) => {
+          if (delivered && ctx.signal?.aborted)
+            throw new LayerError(
+              'CANCELLED',
+              'Typing stopped after input reached the page. Check the field before continuing.',
+              { delivered: true },
+            );
+          checkCancelled(ctx);
+        };
+        // Type inserts at the current selection. Only an explicit set may select the entire field.
+        if (insert) {
           const { cdp } = await ctx.attach();
-          if (target) {
-            const isEditor = await ctx
-              .tab()
-              .probe?.call<boolean>(target.frame, target.objectId, 'isEditor')
-              .catch(() => false);
-            if (isEditor) {
-              await ctx
-                .tab()
-                .probe?.call(target.frame, target.objectId, 'selectContents')
-                .catch(() => false);
-              for (const mod of [2, 4]) {
-                await cdp
-                  .send(undefined, 'Input.dispatchKeyEvent', {
-                    type: 'rawKeyDown',
-                    key: 'a',
-                    code: 'KeyA',
-                    windowsVirtualKeyCode: 65,
-                    modifiers: mod,
-                    commands: ['selectAll'],
-                  })
-                  .catch(() => undefined);
-                await cdp
-                  .send(undefined, 'Input.dispatchKeyEvent', {
-                    type: 'keyUp',
-                    key: 'a',
-                    code: 'KeyA',
-                    windowsVirtualKeyCode: 65,
-                    modifiers: mod,
-                  })
-                  .catch(() => undefined);
-              }
-              await cdp
-                .send(undefined, 'Input.dispatchKeyEvent', {
-                  type: 'rawKeyDown',
-                  key: 'Backspace',
-                  code: 'Backspace',
-                  windowsVirtualKeyCode: 8,
-                  commands: ['deleteContentBackward'],
-                })
-                .catch(() => undefined);
-              await cdp
-                .send(undefined, 'Input.dispatchKeyEvent', {
-                  type: 'keyUp',
-                  key: 'Backspace',
-                  code: 'Backspace',
-                  windowsVirtualKeyCode: 8,
-                })
-                .catch(() => undefined);
-            }
-          }
           const dialog = await keys.unit(async () => {
+            checkCancelled(ctx);
             await cdp.send(undefined, 'Input.insertText', { text: args.text });
           });
           if (dialog && args.submit) interrupted(ctx, dialog, 'The text was inserted; Enter was not sent.');
           if (dialog) return { dialog };
-          if (args.submit) {
-            return { dialog: await keys.press('Enter') };
+        } else {
+          for (let i = 0; i < chars.length; i++) {
+            const key = dispatchedKey(chars[i]);
+            if (again && (key === 'Enter' || key === 'Space')) {
+              await recheck(
+                ctx,
+                again,
+                state => typedMode(chars[i], false, state),
+                !!target || i > 0,
+                `${i} of ${chars.length} characters were sent; the rest was not.`,
+              );
+            }
+            checkStop(i > 0);
+            const dialog = await keys.type(chars[i]);
+            if (dialog && (i < chars.length - 1 || args.submit))
+              interrupted(ctx, dialog, `${i + 1} of ${chars.length} characters were sent; the rest was not.`);
+            if (dialog) return { dialog };
           }
-          return {};
-        }
-        for (let i = 0; i < chars.length; i++) {
-          const key = dispatchedKey(chars[i]);
-          if (again && (key === 'Enter' || key === 'Space')) {
-            await recheck(
-              ctx,
-              again,
-              state => typedMode(chars[i], false, state),
-              !!target || i > 0,
-              `${i} of ${chars.length} characters were sent; the rest was not.`,
-            );
-          }
-          const dialog = await keys.type(chars[i]);
-          if (dialog && (i < chars.length - 1 || args.submit))
-            interrupted(ctx, dialog, `${i + 1} of ${chars.length} characters were sent; the rest was not.`);
-          if (dialog) return { dialog };
         }
         if (!args.submit) return {};
+        checkStop(!!args.text);
         if (again) {
           await recheck(
             ctx,
@@ -1034,6 +1008,7 @@ export async function type(ctx: ToolContext, args: TypeArgs): Promise<ToolOutcom
             'All the text was sent; Enter was not.',
           );
         }
+        checkStop(!!args.text);
         return { dialog: await keys.press('Enter') };
       }),
     );

@@ -1,4 +1,4 @@
-// The Ask/Auto mode menu, shared by the composer and Settings → General.
+// The Chat/Agent/Turbo mode menu, shared by the composer and Settings → General.
 import { useEffect, useRef, useState } from 'react';
 import type { PermissionMode } from '@src/store/types';
 import { t } from './i18n';
@@ -6,9 +6,10 @@ import { CheckIcon, ChevronIcon } from './icons';
 
 const MODES: Array<{
   mode: PermissionMode;
-  name: 'composer.modeAskShort' | 'composer.modeAutoShort';
-  description: 'composer.modeAsk' | 'composer.modeAuto';
+  name: 'composer.modeChatShort' | 'composer.modeAskShort' | 'composer.modeAutoShort';
+  description: 'composer.modeChat' | 'composer.modeAsk' | 'composer.modeAuto';
 }> = [
+  { mode: 'chat', name: 'composer.modeChatShort', description: 'composer.modeChat' },
   { mode: 'ask', name: 'composer.modeAskShort', description: 'composer.modeAsk' },
   { mode: 'auto', name: 'composer.modeAutoShort', description: 'composer.modeAuto' },
 ];
@@ -23,6 +24,7 @@ export function ModeMenu({
   onMode,
   label = t('composer.mode'),
   title,
+  running = false,
   size = 'small',
   'aria-describedby': describedBy,
 }: {
@@ -31,6 +33,7 @@ export function ModeMenu({
   /** The control's name, also its `data-label` for the checks. */
   label?: string;
   title?: string;
+  running?: boolean;
   /** 'small' in the composer, opening upwards; 'large' on the settings page, opening downwards. */
   size?: 'small' | 'large';
   'aria-describedby'?: string;
@@ -39,7 +42,7 @@ export function ModeMenu({
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const button = useRef<HTMLButtonElement>(null);
-  const current = MODES.find(m => m.mode === mode) ?? MODES[0];
+  const current = MODES.find(m => m.mode === mode) ?? MODES[1];
   const shown = `${t(current.name)} (${t(current.description)})`;
 
   useEffect(() => {
@@ -101,9 +104,10 @@ export function ModeMenu({
               key={m.mode}
               type="button"
               role="menuitemradio"
+              disabled={running && (mode === 'chat') !== (m.mode === 'chat')}
               aria-checked={m.mode === mode}
               data-value={m.mode}
-              className="flex items-center gap-2 rounded-lg px-3 py-1.5 text-left hover:bg-nb-surface focus-visible:bg-nb-surface focus-visible:outline-none"
+              className="flex items-center gap-2 rounded-lg px-3 py-1.5 text-left disabled:opacity-50 hover:bg-nb-surface focus-visible:bg-nb-surface focus-visible:outline-none"
               onClick={() => {
                 close();
                 if (m.mode !== mode) onMode(m.mode);

@@ -2,7 +2,7 @@
 import type { ReasoningEffort, WireEffort } from '../llm/catalogue';
 import type { ProviderKind } from '../llm/providers';
 
-export type PermissionMode = 'ask' | 'auto';
+export type PermissionMode = 'ask' | 'auto' | 'chat';
 
 /** Custom instructions: at most this many characters reach the system prompt. */
 export const CUSTOM_INSTRUCTIONS_MAX = 1500;
@@ -10,6 +10,8 @@ export const CUSTOM_INSTRUCTIONS_MAX = 1500;
 export interface ModelRef {
   providerId: string;
   model: string;
+  /** Selected profile, provider type and URL. Required for live use, absent in legacy preferences. Never a key. */
+  destination?: string;
 }
 
 /**
@@ -176,6 +178,8 @@ export interface Conversation {
   status: RunStatus;
 }
 
+export type ToolCheckpoint = Pick<RunRecord, 'runId' | 'turns' | 'debt' | 'guards' | 'progress'>;
+
 export interface QueuedMessage {
   id: string;
   text: string;
@@ -212,6 +216,19 @@ export interface PendingPrompt {
   answers?: { toolCallId: string; partialResult: unknown };
 }
 
+/** References to existing instructions and receipt evidence, without copying user or page text. */
+export interface GoalProgress {
+  version: 1;
+  goalId: string | null;
+  correctionId?: string;
+  remaining: number;
+  acted: boolean;
+  verified: number;
+  pending: number;
+  lastProof?: { actionId: string; evidenceId: string; tabId: number; rev?: number };
+  sources: Array<{ callId: string; tabId: number; rev: number }>;
+}
+
 /** The run record, one per conversation: its latest run. */
 export interface RunRecord {
   conversationId: string;
@@ -224,6 +241,7 @@ export interface RunRecord {
   steering: QueuedMessage[];
   turns: number;
   usage: Usage;
+  progress?: GoalProgress;
   debt: DebtItem[];
   guards: GuardState;
   /** The session's tabs, to rebuild the layer session. */

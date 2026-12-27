@@ -9,7 +9,7 @@ import type { Entry, EntryBody, EntryOf, LedgerLine, RunRecord } from '@src/stor
 import { EMPTY_GUARDS, ZERO_USAGE } from '@src/store/types';
 import { planRestore } from '../restore';
 import { toModelMessages } from '../context';
-import { ledgerLines, mergeLedger, NO_SUMMARY, SUMMARY_LINE, turnsOf, unitsOf } from '../compaction';
+import { ledgerLines, mergeLedger, NO_SUMMARY, SUMMARY_LINE, summarise, turnsOf, unitsOf } from '../compaction';
 import { hardLimit } from '../elision';
 import { AgentLoop } from '../loop';
 import { agentSystemPrompt } from '../prompt';
@@ -243,6 +243,18 @@ function pageLayer() {
 }
 
 describe('a long run on a 16k window', () => {
+  it('rejects partial summaries at the output limit but keeps a complete summary', async () => {
+    const scripted = new ScriptedModel([{ text: 'unfinished', finish: 'length' }, { text: 'complete' }]);
+    const model = {
+      ref: { providerId: 'p', model: 'm' },
+      chat: scripted.chat(),
+      profile: resolveProfile({ kind: 'ollama', modelName: 'small' }),
+      reasoning: 'none' as const,
+    };
+    expect(await summarise(model, [], null)).toBeNull();
+    expect(await summarise(model, [], null)).toBe('complete');
+  });
+
   it('compacts; no request passes the hard limit; every user message and every write line is in the last request', async () => {
     const c = await createConversation({ mode: 'auto' });
     await appendEntry(c.id, {

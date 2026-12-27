@@ -7,6 +7,7 @@ import type { FillFormArgs } from '../../protocol/schemas';
 import type { ActionReceipt } from '../../protocol/results';
 import type { ToolContext, ToolOutcome } from '../controller';
 import { receiptLines } from '../text';
+import { checkExpectation } from '../interaction/evidence';
 import { click } from './act';
 import { withPageState } from './navigate';
 import { set } from './text';
@@ -15,12 +16,15 @@ export interface FillData {
   receipts: ActionReceipt[];
   /** Index of the field that failed, when one did. */
   failedAt?: number;
+  /** True only after observing the requested page transition, never just an activation. */
   submitted: boolean;
+  submission?: 'verified' | 'awaiting-check' | 'unverified';
 }
 
 export async function fillForm(ctx: ToolContext, args: FillFormArgs): Promise<ToolOutcome> {
   const receipts: ActionReceipt[] = [];
-  const lines = () => receipts.flatMap((r, i) => receiptLines(r).map((l, k) => (k ? `   ${l}` : `${i + 1}. ${l}`)));
+  const lines = (list = receipts) =>
+    list.flatMap((r, i) => receiptLines(r).map((l, k) => (k ? `   ${l}` : `${i + 1}. ${l}`)));
   for (let i = 0; i < args.fields.length; i++) {
     const field = args.fields[i];
     try {
@@ -34,8 +38,20 @@ export async function fillForm(ctx: ToolContext, args: FillFormArgs): Promise<To
         timeoutMs: args.timeoutMs,
       });
       if (outcome.receipt) receipts.push(outcome.receipt);
+      if (
+        outcome.receipt?.postcondition?.status !== 'met' ||
+        outcome.receipt.dispatched === 'unknown' ||
+        outcome.receipt.reachedTarget === false ||
+        outcome.receipt.navigation ||
+        outcome.receipt.newTab ||
+        outcome.pageError
+      ) {
+        throw new LayerError('STATE_UNCHANGED', 'Field readback was not confirmed on the original page.', {
+          delivered: true,
+        });
+      }
     } catch (error) {
-      const set = receipts.some(r => r.dispatched !== false);
+      const set = receipts.slice(0, i).some(r => r.dispatched !== false);
       const delivered = set ? true : isLayerError(error) ? error.delivered : 'unknown';
       const code = isLayerError(error) ? error.code : 'INTERNAL';
       const message = error instanceof Error ? error.message : String(error);
@@ -48,7 +64,7 @@ export async function fillForm(ctx: ToolContext, args: FillFormArgs): Promise<To
           : undefined;
       throw new LayerError(
         code,
-        `Field ${i + 1} of ${args.fields.length} failed: ${message} Fields 1 to ${i} were set; the fields after it were not touched${args.submit ? ' and the submit control was not activated' : ''}.`,
+        `Field ${i + 1} of ${args.fields.length} failed: ${message} ${i ? `Verified ${i} earlier field(s). ` : ''}No later fields were touched${args.submit ? ' and the submit control was not activated' : ''}.`,
         {
           delivered,
           hint,
@@ -58,8 +74,13 @@ export async function fillForm(ctx: ToolContext, args: FillFormArgs): Promise<To
       );
     }
   }
-  let submitted = false;
+  let submission: FillData['submission'];
+  let last = receipts.at(-1);
   if (args.submit) {
+    // A pre-existing message, a button-state change or an unrelated DOM mutation cannot prove submission.
+    const expected = args.expect;
+    const pageCondition = expected && [expected.text, expected.url, expected.textGone].some(v => v?.trim());
+    const before = pageCondition ? await checkExpectation(ctx, null, expected).catch(() => undefined) : undefined;
     const outcome = await click(ctx, {
       target: args.submit,
       intent: args.intent,
@@ -79,11 +100,24 @@ export async function fillForm(ctx: ToolContext, args: FillFormArgs): Promise<To
         },
       );
     });
-    if (outcome.receipt) receipts.push(outcome.receipt);
-    submitted = true;
+    last = outcome.receipt;
+    if (last) receipts.push(last);
+    submission = 'unverified';
+    if (before?.status === 'unmet' && last?.dispatched === true && last.reachedTarget === true && !outcome.pageError) {
+      submission = last.postcondition?.status === 'met' ? 'verified' : 'awaiting-check';
+    }
   }
+  const submitted = submission === 'verified';
+  const status = !args.submit
+    ? ''
+    : submitted
+      ? ' · submission matched the requested page condition'
+      : ' · submission unverified. Do not repeat the action.' +
+        (submission === 'awaiting-check' ? ' Check the original page condition with wait.' : '');
   return withPageState(ctx, args.observe, {
-    data: { receipts, submitted } satisfies FillData,
-    lines: [`fill_form · ${args.fields.length} fields${submitted ? ' · submitted' : ''}`, ...lines()],
+    data: { receipts, submitted, ...(submission ? { submission } : {}) } satisfies FillData,
+    // Expose the final receipt to the normal verification, interruption and batch-stop paths. The renderer prints it once.
+    receipt: last,
+    lines: [`fill_form · ${args.fields.length} fields${status}`, ...lines(last ? receipts.slice(0, -1) : receipts)],
   });
 }

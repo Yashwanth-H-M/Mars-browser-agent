@@ -3,7 +3,7 @@ import { LayerError } from '../../protocol/errors';
 import type { Target } from '../../protocol/schemas';
 import { isRefTarget, isSemanticTarget } from '../../protocol/schemas';
 import type { ToolContext } from '../controller';
-import type { FrameRecord } from '../ports';
+import type { FrameRecord, TabAttachment } from '../ports';
 import type { RefPrint, RefRecord } from '../refs';
 import { lookupRef, shownName } from '../refs';
 import { cleanText } from '../perception/ax';
@@ -14,6 +14,7 @@ import { observeTab, recentObservation } from '../tools/observe';
 import { NodeArg } from '../probe-client';
 import { fingerprint } from '../hash';
 import { quote } from '../text';
+import { checkFrameScope } from '../url-policy';
 
 export interface ResolvedTarget {
   record: RefRecord;
@@ -69,95 +70,19 @@ async function resolveSemantic(
   const role = target.role?.toLowerCase();
   const name = searchName === undefined ? undefined : cleanText(searchName);
   const matches: ONode[] = [];
-  const nodeAncestors = new Map<string, Set<string>>();
-  walk(roots, (n, ancestors) => {
-    if (!n.ref) return;
-    nodeAncestors.set(n.ref, new Set(ancestors.map(a => a.ref).filter((r): r is string => Boolean(r))));
-    const nRole = n.role.toLowerCase();
-    const nRawRole = n.rawRole.toLowerCase();
-    const isControlOrInput = (r: string) =>
-      [
-        'radio',
-        'checkbox',
-        'button',
-        'option',
-        'clickable',
-        'draggable',
-        'droppable',
-        'tooltip',
-        'menuitemradio',
-        'menuitemcheckbox',
-        'link',
-        'input',
-      ].includes(r);
-    if (role && role !== 'text' && nRole !== role && nRawRole !== role) {
-      if (!(isControlOrInput(role) && (isControlOrInput(nRole) || isControlOrInput(nRawRole)))) {
-        return;
-      }
-    }
+  walk(roots, n => {
+    if (!n.ref || (role && n.role.toLowerCase() !== role && n.rawRole.toLowerCase() !== role)) return;
     if (name !== undefined) {
-      const cleanNodeName = (n.name ?? '').trim().toLowerCase();
-      const targetQuery = name.trim().toLowerCase();
-      if (!cleanNodeName) return; // An element with no name cannot match a named query!
-
-      const isControl = isControlOrInput(nRole) || isControlOrInput(nRawRole);
-      if (cleanNodeName === targetQuery) {
-        matches.push(n);
-        return;
-      }
-      // If query is short (e.g. "2" or "18"), do not match layout containers or non-interactive divs
-      if (targetQuery.length <= 5 && !isControl) return;
-      if (targetQuery.length <= 5 && cleanNodeName.length > 20) return;
-      // Word boundary match:
-      const wordRegex = new RegExp(
-        `(^|\\s|[.,;:-])${targetQuery.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|\\s|[.,;:-])`,
-        'i',
-      );
-      if (wordRegex.test(cleanNodeName)) {
-        matches.push(n);
-        return;
-      }
-      if (cleanNodeName.includes(targetQuery) && cleanNodeName.length < 50 && isControl) {
-        matches.push(n);
-        return;
-      }
-      const nodeNoEllipsis = cleanNodeName.replace(/(?:\.{3}|…)+$/, '').trim();
-      const queryNoEllipsis = targetQuery.replace(/(?:\.{3}|…)+$/, '').trim();
-      if (
-        nodeNoEllipsis.length >= 6 &&
-        (targetQuery.startsWith(nodeNoEllipsis) || cleanNodeName.startsWith(queryNoEllipsis))
-      ) {
-        matches.push(n);
-        return;
-      }
-      if (
-        queryNoEllipsis.length >= 6 &&
-        (cleanNodeName.includes(queryNoEllipsis) ||
-          (nodeNoEllipsis.length >= 4 && targetQuery.includes(nodeNoEllipsis)))
-      ) {
-        matches.push(n);
-        return;
-      }
-      if (queryNoEllipsis.length > 25) {
-        const queryPrefix = queryNoEllipsis.slice(0, 30);
-        if (cleanNodeName.includes(queryPrefix)) {
-          matches.push(n);
-          return;
-        }
-      }
-      return;
+      const shown = cleanText(n.name ?? '')
+        .trim()
+        .toLowerCase();
+      const query = name.trim().toLowerCase();
+      if (!query || !shown || (target.name !== undefined ? shown !== query : !shown.includes(query))) return;
     }
     matches.push(n);
   });
   const label = `${target.role ?? 'element'}${name !== undefined ? ` ${quote(name)}` : ''}`;
   if (!matches.length) {
-    if (searchName) {
-      try {
-        return await resolveByText(ctx, searchName, target.nth ?? 0);
-      } catch {
-        // fall through to error
-      }
-    }
     throw new LayerError('NO_MATCH', `No element matches ${label}`);
   }
   if (target.nth !== undefined) {
@@ -170,51 +95,8 @@ async function resolveSemantic(
     return asShown(ctx, observation, pick.ref!);
   }
   if (matches.length > 1) {
-    // 1. If matches contain an ancestor container and its descendants, eliminate the ancestor wrappers
-    const nonAncestors = matches.filter(m => {
-      const mRef = m.ref!;
-      return !matches.some(other => other !== m && nodeAncestors.get(other.ref!)?.has(mRef));
-    });
-    if (nonAncestors.length === 1) {
-      return asShown(ctx, observation, nonAncestors[0].ref!);
-    }
-    const candidateMatches = nonAncestors.length > 0 ? nonAncestors : matches;
-
-    const radios = candidateMatches.filter(m => ['radio', 'checkbox', 'menuitemradio'].includes(m.role.toLowerCase()));
-    if (radios.length === 1) {
-      return asShown(ctx, observation, radios[0].ref!);
-    }
-    const interactive = candidateMatches.filter(m =>
-      [
-        'radio',
-        'checkbox',
-        'button',
-        'option',
-        'clickable',
-        'draggable',
-        'droppable',
-        'tooltip',
-        'menuitemradio',
-        'menuitemcheckbox',
-        'link',
-      ].includes(m.role.toLowerCase()),
-    );
-    if (interactive.length === 1) {
-      return asShown(ctx, observation, interactive[0].ref!);
-    }
-    const exact =
-      name !== undefined
-        ? candidateMatches.filter(m => (m.name ?? '').trim().toLowerCase() === name.trim().toLowerCase())
-        : candidateMatches;
-    if (exact.length === 1) {
-      return asShown(ctx, observation, exact[0].ref!);
-    }
-    const exactRadios = exact.filter(m =>
-      ['radio', 'checkbox', 'clickable', 'draggable', 'droppable', 'tooltip', 'option'].includes(m.role.toLowerCase()),
-    );
-    if (exactRadios.length === 1) {
-      return asShown(ctx, observation, exactRadios[0].ref!);
-    }
+    // Multiple eligible controls need an explicit index or a fresh ref. Never prefer a different role.
+    const candidateMatches = matches;
     const list = candidateMatches.slice(0, 10).map(m => `[${m.ref}] ${m.role} ${quote(m.name, 60)}`);
     throw new LayerError(
       'AMBIGUOUS_TARGET',
@@ -261,6 +143,7 @@ async function resolveSelector(ctx: ToolContext, selector: string): Promise<RefR
   const tab = ctx.tab();
   const attachment = await ctx.attach();
   const frames = await attachment.topology.frames();
+  checkFrameScope(frames, ctx.session.urlPolicy?.blocked);
   for (const frame of frames) {
     try {
       const { root } = await attachment.cdp.send<{ root: { nodeId: number } }>(frame.sessionId, 'DOM.getDocument', {
@@ -310,6 +193,7 @@ async function resolvePoint(ctx: ToolContext, point: { x: number; y: number }): 
   const tab = ctx.tab();
   const attachment = await ctx.attach();
   const frames = await attachment.topology.frames();
+  checkFrameScope(frames, ctx.session.urlPolicy?.blocked);
   const main = frames.find(f => !f.parentFrameId) ?? frames[0];
   try {
     const loc = await attachment.cdp.send<{ backendNodeId?: number; frameId?: string }>(
@@ -348,194 +232,6 @@ async function resolvePoint(ctx: ToolContext, point: { x: number; y: number }): 
   throw new LayerError('NO_MATCH', `No element found at coordinates (${point.x}, ${point.y})`);
 }
 
-async function resolveByText(ctx: ToolContext, text: string, nth = 0): Promise<RefRecord> {
-  const tab = ctx.tab();
-  const attachment = await ctx.attach();
-  const frames = await attachment.topology.frames();
-  for (const frame of frames) {
-    try {
-      const res = await attachment.cdp.send<{ result: { objectId?: string } }>(frame.sessionId, 'Runtime.evaluate', {
-        expression: `(() => {
-          const rawTarget = ${JSON.stringify(text.trim())};
-          const clean = s => (s || '').trim().replace(/\\s+/g, ' ');
-          const norm = s => clean(s).replace(/[\\u221A]/g, 'sqrt').replace(/\\\\sqrt/g, 'sqrt').replace(/[{}]/g, '').toLowerCase();
-          const target = clean(rawTarget).toLowerCase();
-          const normTarget = norm(rawTarget);
-          const stripEllipsis = s => (s || '').replace(/(?:\\.{3}|…)+$/, '').trim();
-          const targetCore = stripEllipsis(target);
-          const normTargetCore = stripEllipsis(normTarget);
-          const targetPrefix = targetCore.length > 25 ? targetCore.slice(0, 30) : '';
-
-          const matchesTarget = (s) => {
-            if (!s) return false;
-            const c = clean(s).toLowerCase();
-            const n = norm(s);
-            if (c === target || n === normTarget) return true;
-            if (targetCore && (c === targetCore || n === normTargetCore)) return true;
-            if (target.length <= 4) {
-              // Word boundary for short queries to prevent matching inside long unrelated words/numbers
-              const re = new RegExp('(^|\\\\s|[.,;:-])' + target.replace(/[.*+?^$\\{\\}()|[\\]\\\\]/g, '\\\\$&') + '($|\\\\s|[.,;:-])');
-              return re.test(c);
-            }
-            if (c.includes(target) || n.includes(normTarget)) return true;
-            if (targetCore.length >= 6 && (c.includes(targetCore) || n.includes(normTargetCore))) return true;
-            if (targetPrefix && (c.includes(targetPrefix) || n.includes(targetPrefix))) return true;
-            const sCore = stripEllipsis(c);
-            if (sCore.length >= 6 && target.includes(sCore)) return true;
-            return false;
-          };
-
-          // 0. Class / selector or BackButton match
-          if (rawTarget.includes('.') || rawTarget.includes('BackButton') || rawTarget.includes('#')) {
-            try {
-              const sel = rawTarget.startsWith('.') || rawTarget.startsWith('#')
-                ? rawTarget
-                : '.' + rawTarget.replace(/[\\s.]+/g, '.');
-              const el = document.querySelector(sel);
-              if (el) return el;
-            } catch {}
-          }
-
-          // 1. Labels with matching text
-          const labels = Array.from(document.querySelectorAll('label'));
-          for (const l of labels) {
-            if (matchesTarget(l.textContent) || matchesTarget(l.innerText)) {
-              const input = l.querySelector('input') || (l.htmlFor ? document.getElementById(l.htmlFor) : null);
-              if (input) return input;
-              return l;
-            }
-          }
-
-          // 2. Radio buttons & checkboxes near or containing matching text
-          const radios = Array.from(document.querySelectorAll('input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"]'));
-          for (const r of radios) {
-            if (matchesTarget(r.value) || matchesTarget(r.getAttribute('aria-label'))) return r;
-            let cur = r.parentElement;
-            for (let d = 0; d < 4 && cur && cur !== document.body; d++) {
-              if (matchesTarget(cur.innerText || cur.textContent)) return r;
-              cur = cur.parentElement;
-            }
-          }
-
-          // 3. Other interactive inputs/buttons
-          const inputs = Array.from(document.querySelectorAll('input, button, [role="button"], [role="option"], a, [class*="Button"], [class*="btn"]'));
-          for (const el of inputs) {
-            if (matchesTarget(el.value) || matchesTarget(el.getAttribute('aria-label')) || matchesTarget(el.innerText || el.textContent)) {
-              return el;
-            }
-            if (el.className && typeof el.className === 'string') {
-              const cls = el.className.toLowerCase();
-              const normCls = cls.replace(/\\s+/g, '.');
-              if (cls.includes(target) || normCls.includes(target) || target.includes(cls) || target.includes(normCls)) {
-                return el;
-              }
-            }
-            const testId = el.getAttribute('data-testid') || el.getAttribute('id');
-            if (testId && (testId.toLowerCase().includes(target) || target.includes(testId.toLowerCase()))) {
-              return el;
-            }
-            const parent = el.closest('label') || el.closest('li') || el.parentElement;
-            if (parent && (matchesTarget(parent.textContent) || matchesTarget(parent.innerText))) {
-              return el;
-            }
-          }
-
-          // 4. Exact leaf text elements (prefer radio nearby)
-          const all = Array.from(document.querySelectorAll('span, p, div, label, li, td, th, a, button, input'));
-          const exact = [];
-          for (const el of all) {
-            if (matchesTarget(el.innerText || el.textContent)) {
-              exact.push(el);
-            }
-          }
-          if (exact.length > 0) {
-            exact.sort((a, b) => a.children.length - b.children.length || (a.textContent || '').length - (b.textContent || '').length);
-            const pick = exact[${nth}] || exact[0];
-            let cur = pick;
-            for (let d = 0; d < 4 && cur && cur !== document.body; d++) {
-              const nearbyRadio = cur.querySelector('input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"]');
-              if (nearbyRadio) return nearbyRadio;
-              cur = cur.parentElement;
-            }
-            return pick;
-          }
-
-          // 4. Substring text match in leaf and container elements
-          const partial = [];
-          for (const el of all) {
-            const elClean = clean(el.innerText || el.textContent).toLowerCase();
-            const elNorm = norm(el.innerText || el.textContent);
-            if (
-              elClean.includes(target) ||
-              elNorm.includes(normTarget) ||
-              (targetCore.length >= 6 && (elClean.includes(targetCore) || elNorm.includes(normTargetCore))) ||
-              (targetPrefix && (elClean.includes(targetPrefix) || elNorm.includes(targetPrefix)))
-            ) {
-              partial.push(el);
-            }
-          }
-          if (partial.length > 0) {
-            partial.sort((a, b) => (a.textContent || '').length - (b.textContent || '').length || a.children.length - b.children.length);
-            const pick = partial[${nth}] || partial[0];
-            let cur = pick;
-            for (let d = 0; d < 4 && cur && cur !== document.body; d++) {
-              const nearbyRadio = cur.querySelector('input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"], [class*="radio" i]');
-              if (nearbyRadio) return nearbyRadio;
-              cur = cur.parentElement;
-            }
-            const parent = pick.closest('label') || pick.parentElement;
-            const radio = parent ? parent.querySelector('input[type="radio"], input[type="checkbox"], [role="radio"], [role="checkbox"], [class*="radio" i]') : null;
-            return radio || pick;
-          }
-
-          return null;
-        })()`,
-        returnByValue: false,
-      });
-
-      if (res?.result?.objectId) {
-        const { node } = await attachment.cdp.send<{ node: { backendNodeId: number; nodeName: string } }>(
-          frame.sessionId,
-          'DOM.describeNode',
-          { objectId: res.result.objectId },
-        );
-        if (node?.backendNodeId) {
-          const existing = ctx.controller.registry.findLive(
-            tab.tabId,
-            frame.frameId,
-            frame.loaderId,
-            node.backendNodeId,
-          );
-          if (existing) {
-            ctx.session.known.add(tab.tabId, [[existing.ref, { source: existing.source, print: existing.print }]]);
-            return existing;
-          }
-          const ident = await axIdentity(ctx, frame, node.backendNodeId).catch(() => ({ role: 'generic', name: '' }));
-          const role = 'role' in ident && ident.role ? ident.role : node.nodeName.toLowerCase();
-          const name = 'name' in ident && ident.name ? ident.name : '';
-          const print = makeSyntheticPrint(role, name);
-          const record = ctx.controller.registry.assign(
-            {
-              tabId: tab.tabId,
-              sessionId: frame.sessionId,
-              frameId: frame.frameId,
-              loaderId: frame.loaderId,
-              backendNodeId: node.backendNodeId,
-            },
-            'ax',
-            print,
-          );
-          ctx.session.known.add(tab.tabId, [[record.ref, { source: record.source, print: record.print }]]);
-          return record;
-        }
-      }
-    } catch {
-      // try next frame
-    }
-  }
-  throw new LayerError('NO_MATCH', `No element matches text "${text}"`);
-}
-
 export async function resolveTarget(
   ctx: ToolContext,
   target: Target,
@@ -551,15 +247,54 @@ export async function resolveTarget(
     record = await resolveSemantic(ctx, target, options.fresh);
     via = 'semantic';
   } else if ('selector' in target && typeof target.selector === 'string') {
+    if (!ctx.session.capabilities.has('selector'))
+      throw new LayerError('CAPABILITY_DISABLED', 'Selectors are disabled for this session.');
     record = await resolveSelector(ctx, target.selector);
     via = 'selector';
   } else if ('x' in target && 'y' in target && typeof target.x === 'number' && typeof target.y === 'number') {
+    if (!ctx.session.capabilities.has('vision'))
+      throw new LayerError('CAPABILITY_DISABLED', 'Point targets are disabled for this session.');
     record = await resolvePoint(ctx, target);
     via = 'point';
   } else {
     throw new LayerError('INVALID_ARGUMENT', 'Target must specify ref, role, selector, or coordinates (x, y)');
   }
   return resolveRecord(ctx, record, via);
+}
+
+/** Recheck browser ownership after async policy checks, before input leaves the extension. */
+export async function assertDispatchScope(
+  ctx: ToolContext,
+  attachment: TabAttachment,
+  ...targets: { frame: FrameRecord; record?: RefRecord; frames?: FrameRecord[] }[]
+): Promise<void> {
+  const tabId = ctx.tabId;
+  if (tabId === null || !ctx.session.hasTab(tabId))
+    throw new LayerError('TAB_NOT_IN_SESSION', 'The target tab is no longer shared.');
+  await ctx.session.checkTabSite(tabId);
+  const frames = await attachment.topology.frames();
+  if (ctx.signal?.aborted) throw new LayerError('CANCELLED', 'Input stopped.');
+  if (!ctx.session.hasTab(tabId) || ctx.tab().tabId !== tabId)
+    throw new LayerError('TAB_NOT_IN_SESSION', 'The target tab changed while preparing input.');
+  if (ctx.tab().attachment !== attachment || attachment.detached)
+    throw new LayerError('DEBUGGER_DETACHED', 'The browser connection changed before input.');
+  for (const target of targets) {
+    checkFrameScope(frames, ctx.session.urlPolicy?.blocked, target.frame.frameId);
+    const ref = target.record;
+    if (ref && ref.tabId !== tabId) throw new LayerError('REF_TAB_MISMATCH', 'The control belongs to another tab.');
+    let prior: FrameRecord | undefined = target.frame;
+    while (prior) {
+      const expected: FrameRecord = prior;
+      const live = frames.find(f => f.frameId === expected.frameId);
+      if (!live || live.sessionId !== expected.sessionId || live.parentFrameId !== expected.parentFrameId)
+        throw new LayerError('FRAME_DETACHED', 'The frame or its parent changed before input.');
+      if (!live.loaderId || live.loaderId !== expected.loaderId || live.url !== expected.url)
+        throw new LayerError('STALE_DOCUMENT', 'The page or document changed before input.');
+      prior = expected.parentFrameId ? target.frames?.find(f => f.frameId === expected.parentFrameId) : undefined;
+    }
+    if (ref && ctx.controller.registry.get(ref.ref)?.stale !== null)
+      throw new LayerError('STALE_DOCUMENT', 'The target reference expired before input.');
+  }
 }
 
 /** Resolves and revalidates a known record (also used again after the user approved an action). */
@@ -571,6 +306,7 @@ export async function resolveRecord(
   const tab = ctx.tab();
   const attachment = await ctx.attach();
   const frames = await attachment.topology.frames();
+  checkFrameScope(frames, ctx.session.urlPolicy?.blocked, record.frameId);
   ctx.controller.registry.reconcile(tab.tabId, frames);
   // The record may be the session's view (lookupRef); staleness lives on the registry's record.
   if (ctx.controller.registry.get(record.ref)?.stale) {

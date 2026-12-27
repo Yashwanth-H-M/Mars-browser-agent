@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { listModels, resolveProfile } from '@src/llm';
 import type { ModelList, ProviderKind } from '@src/llm';
 import { newId } from '@src/store/conversations';
-import { DEFAULT_SETTINGS, keySlot, keysStorage, providersStorage, settingsStorage } from '@src/store/settings';
+import { DEFAULT_SETTINGS, setSessionKey, providersStorage, settingsStorage } from '@src/store/settings';
 import type { ModelEntry, ProviderConfig } from '@src/store/settings';
 import { Button, Input, Notice, Select } from '@src/ui/components';
 import { useStorage } from '@src/ui/hooks';
@@ -264,14 +264,7 @@ function ModelSetup({
           ],
     );
     signal.throwIfAborted();
-    if (apiKey || existing)
-      await keysStorage.set(k => {
-        if (signal.aborted) return k;
-        const next = { ...k };
-        if (apiKey) next[keySlot(provider)] = apiKey.trim();
-        else delete next[keySlot(provider)];
-        return next;
-      });
+    if (apiKey || existing) await setSessionKey(provider, apiKey.trim(), signal);
     signal.throwIfAborted();
     if (tested.toolCalling) {
       await settingsStorage.set(s => (signal.aborted ? s : { ...s, defaultModel: { providerId: provider.id, model } }));

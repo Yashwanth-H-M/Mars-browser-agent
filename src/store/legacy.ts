@@ -15,6 +15,16 @@ export const OLD_KEYS = [
   'user-profile',
 ] as const;
 
+/** Check for obsolete persistent credentials without loading their values. Only the user's cleanup removes them. */
+export async function hasLegacyKeys(): Promise<boolean> {
+  return (await chrome.storage.local.getBytesInUse('nb.keys')) > 0;
+}
+
+export async function deleteLegacyKeys(): Promise<void> {
+  await chrome.storage.local.remove('nb.keys');
+  if (await hasLegacyKeys()) throw new Error('Legacy key removal could not be verified.');
+}
+
 /** The list of the old conversations; each has its messages and its agent's step record under keys of its own. */
 export const OLD_CHATS_KEY = 'chat_sessions_meta';
 
@@ -32,6 +42,10 @@ export interface UpgradeRecord {
   skippedSites: number;
   /** The old version let the agent open only the sites on a list, which this version cannot do. */
   allowList: boolean;
+  /** Older migrations could replace a legacy block with an Ask or Allow entry. */
+  blocksPreserved?: true;
+  /** Only the explicit replacement action in Permissions may set this. */
+  siteReviewAt?: string;
   /**
    * The old version's "Help improve Nanobrowser" switch, on unless the user turned it off (it was on by default there).
    * Kept so that analytics, when this version has it, starts as the user left it.
@@ -44,6 +58,28 @@ export interface UpgradeRecord {
 export const UPGRADE_KEY = 'nb.upgrade';
 
 export const upgradeStorage = createStorage<UpgradeRecord | null>(UPGRADE_KEY, null, { liveUpdate: true });
+
+export function needsSiteReview(record: UpgradeRecord | null | undefined): boolean {
+  return (
+    !!record &&
+    !record.siteReviewAt &&
+    (record.allowList || record.skippedSites > 0 || (record.blockedSites > 0 && !record.blocksPreserved))
+  );
+}
+
+export async function acceptReplacementRules(migration: string, shown: Record<string, unknown>): Promise<void> {
+  const stored = await chrome.storage.local.get([UPGRADE_KEY, 'nb.siteRules', 'firewall-settings']);
+  const record = stored[UPGRADE_KEY] as UpgradeRecord | undefined;
+  if (
+    !record ||
+    record.at !== migration ||
+    !needsSiteReview(record) ||
+    'firewall-settings' in stored ||
+    JSON.stringify(stored['nb.siteRules'] ?? {}) !== JSON.stringify(shown)
+  )
+    throw new Error('Review the current site rules again.');
+  await upgradeStorage.set({ ...record, siteReviewAt: new Date().toISOString() });
+}
 
 export interface OldChat {
   id: string;

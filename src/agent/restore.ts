@@ -7,7 +7,7 @@ import { kindOf } from './tools';
 export const INTERRUPTED_READ =
   'error INTERRUPTED (nothing dispatched; safe to retry)\nThe extension restarted during this call; nothing was changed. Call it again if needed.';
 export const INTERRUPTED_MUTATION =
-  'error INTERRUPTED (delivery unknown; look before retrying)\nThe extension restarted during this action; delivered: unknown. Observe before retrying.';
+  'error INTERRUPTED (delivery unknown; look before retrying)\nThe extension restarted during this action; delivered: unknown. Inspect only and report partial. Do not repeat the action.';
 export const SKIPPED_RESTART = 'skipped: the extension restarted before this call ran.';
 export const RESTART_NOTE = 'the browser connection restarted; all refs are invalid; take a snapshot first.';
 
@@ -63,7 +63,7 @@ export function planRestore(run: RunRecord, branch: Entry[]): RestorePlan {
     results.push({
       toolCallId: call.toolCallId,
       toolName: call.toolName,
-      text: kind === 'read' ? INTERRUPTED_READ : INTERRUPTED_MUTATION,
+      text: kind === 'mutate' || kind === 'state' ? INTERRUPTED_MUTATION : INTERRUPTED_READ,
       isError: true,
     });
   }

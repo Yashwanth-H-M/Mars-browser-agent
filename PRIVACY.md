@@ -7,7 +7,7 @@ Mars is an open-source browser extension for Chrome and Edge maintained by **Yas
 Mars runs in your browser and does not require a Mars account or use a Mars-operated backend for model requests. It connects directly to the endpoint you configure.
 
 - **Cloud models:** Mars sends your prompts and relevant page content, such as text and page outlines, to your chosen provider. If you use a feature that sends screenshots or records voice for transcription, the corresponding image or audio can also be sent to the provider configured for that feature. That provider’s terms and privacy policy apply.
-- **Local models:** If you point Mars to a model running on your computer, those model requests stay on your computer. A custom endpoint hosted elsewhere is not on-device, even if it uses an OpenAI-compatible API. Ordinary website traffic and any separately configured cloud features still work independently of the model endpoint you choose.
+- **Local models:** Mars sends local requests to a loopback address. Server software can forward those requests elsewhere. A custom endpoint hosted elsewhere is not on-device, even if it uses an OpenAI-compatible API. Ordinary website traffic and any separately configured cloud features still work independently of the model endpoint you choose.
 
 ## Browser permissions
 
@@ -15,7 +15,7 @@ Mars uses Chrome’s debugger and requests broad site access so it can inspect p
 
 ## Keys and diagnostics
 
-Provider API keys are saved in browser-local extension storage. Mars does not add its own encryption layer. The key is used to authenticate direct requests to the provider you configured.
+New keys use extension session storage and expire when the browser session ends. Each is scoped to its provider profile, type and address. Keys from earlier builds may remain in local storage. Settings → Data → Remove old keys deletes that legacy entry without reading the values or clearing current session keys. This does not revoke credentials or guarantee forensic erasure. Revoke at the provider if exposure is suspected. Choosing a new model for an existing conversation can forward earlier messages, page details and attachments to that model. Use a new conversation to keep this history separate.
 
 Diagnostic logs are stored in the browser and can be exported. They may include prompts, page excerpts or outlines, and details of actions. Review an export for private information before sharing it.
 

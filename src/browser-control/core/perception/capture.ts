@@ -6,6 +6,7 @@ import type { AXNode } from './ax';
 import { LAYOUT_STYLES } from './layout';
 import type { RawSnapshot } from './layout';
 import { roleOf } from './ax';
+import { blockedFrames } from '../url-policy';
 
 /** Limits: 20 frames, depth 5, minimum 10×10 px, ad frames skipped; 10 s per capture command. */
 export const FRAME_LIMITS = { maxFrames: 20, maxDepth: 5, minSize: 10 };
@@ -121,13 +122,19 @@ async function viewportOf(cdp: CdpPort): Promise<Viewport | null> {
 }
 
 /** Decides which frames are captured, before any AX call. */
-async function planFrames(cdp: CdpPort, frames: FrameRecord[]): Promise<FrameCapture[]> {
+async function planFrames(cdp: CdpPort, frames: FrameRecord[], denied: ReadonlySet<string>): Promise<FrameCapture[]> {
   const byId = new Map(frames.map(f => [f.frameId, f]));
   const planned = new Map<string, FrameCapture>();
   let captured = 0;
   for (const frame of frames) {
     const base: FrameCapture = { ...frame, ownerBackendNodeId: null, status: 'captured', nodes: [], fields: {} };
     planned.set(frame.frameId, base);
+    if (denied.has(frame.frameId)) {
+      base.url = '';
+      base.status = 'skipped';
+      base.reason = 'blocked by site policy';
+      continue;
+    }
     if (!frame.parentFrameId) {
       captured++;
       continue;
@@ -236,11 +243,13 @@ export async function captureTier1(
   cdp: CdpPort,
   topology: TopologyPort,
   state: CaptureState,
+  blocked?: readonly string[],
 ): Promise<Capture> {
   const start = performance.now();
   const frames = await topology.frames();
+  const denied = blockedFrames(frames, blocked);
   await Promise.all(
-    [...new Set(frames.map(f => f.sessionId))].map(async s => {
+    [...new Set(frames.filter(f => !denied.has(f.frameId)).map(f => f.sessionId))].map(async s => {
       try {
         await enableDomains(cdp, s, state.enabledSessions);
       } catch (error) {
@@ -256,8 +265,11 @@ export async function captureTier1(
       }
     }),
   );
-  const planned = await planFrames(cdp, frames);
-  const layoutPromise = captureLayout(cdp, planned, state);
+  const planned = await planFrames(cdp, frames, denied);
+  // DOMSnapshot includes every document in a session, including otherwise skipped children.
+  const layoutPromise: ReturnType<typeof captureLayout> = denied.size
+    ? Promise.resolve({ error: 'Layout omitted for embedded site policy' })
+    : captureLayout(cdp, planned, state);
   await Promise.all(
     planned
       .filter(f => f.status === 'captured')

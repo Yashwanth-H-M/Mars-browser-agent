@@ -22,7 +22,26 @@ export function isMissingApiKeyError(error: unknown): boolean {
   return LoadAPIKeyError.isInstance(unwrapError(error));
 }
 
-/** The error's message with its response body, for overflow matching and for the user. */
+/** Public diagnostics are fixed text. Provider bodies, SDK messages and status text can echo arbitrary input. */
+export function providerErrorMessage(status?: number, waitMs?: number): string {
+  if (status === 401) return '401 Authentication failed. Check your session key.';
+  if (status === 403) return '403 Access denied. Check model access and allowed origins.';
+  if (status === 404) return '404 Not found. Check the model and provider address.';
+  if (status === 429) {
+    const wait =
+      waitMs && Number.isFinite(waitMs)
+        ? `Wait at least ${Math.ceil(waitMs / 1000)} seconds before retrying.`
+        : 'Check your quota and retry later.';
+    return '429 Provider rate limit. ' + wait;
+  }
+  if (status === 408 || status === 504) return `${status} Provider timeout. Check the connection.`;
+  if (status && status >= 500) return `${status} Provider unavailable. Try again later.`;
+  return (
+    (status ? `${status} ` : '') + 'Provider request failed. Check the model, provider address and supported inputs.'
+  );
+}
+
+/** Internal matching only. Never display, log or persist this text. */
 export function errorText(error: unknown): string {
   const unwrapped = unwrapError(error);
   const message = unwrapped instanceof Error ? unwrapped.message : String(unwrapped);

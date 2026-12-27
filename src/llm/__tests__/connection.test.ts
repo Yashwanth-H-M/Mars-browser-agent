@@ -181,13 +181,16 @@ describe('listModels', () => {
     await expect(listModels({ kind: 'ollama' }, fetch)).rejects.toMatchObject({ originRefused: true });
   });
 
-  it("throws with the status and the provider's own reason", async () => {
+  it('reports authentication failure without echoing provider text', async () => {
     const fetch = vi.fn(
-      async () => new Response(JSON.stringify({ error: { message: 'Incorrect API key provided' } }), { status: 401 }),
+      async () =>
+        new Response(JSON.stringify({ error: { message: 'Incorrect API key provided MARKER_private' } }), {
+          status: 401,
+        }),
     ) as unknown as typeof globalThis.fetch;
     await expect(listModels({ kind: 'openai', apiKey: 'wrong' }, fetch)).rejects.toMatchObject({
       status: 401,
-      message: '401 Incorrect API key provided',
+      message: '401 Authentication failed. Check your session key.',
       originRefused: false,
     });
   });

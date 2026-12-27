@@ -25,13 +25,12 @@ export async function handleDialog(ctx: ToolContext, args: HandleDialogArgs): Pr
     return { lines: ['handle_dialog · the file chooser was dismissed; no file was chosen'] };
   }
   if (!dialog) throw new LayerError('INVALID_ARGUMENT', 'No JavaScript dialog is open on this tab');
-  // The user answers every page prompt: its message is free text, and what the agent would type goes straight to the
-  // page. Dismissing it, and alerts and confirms, stay with the agent.
-  if (ctx.session.handover && args.accept && dialog.type === 'prompt') {
+  // A page confirmation or leave-page decision can commit an unknown write. Only an alert is acknowledgement.
+  if (ctx.session.handover && args.accept && dialog.type !== 'alert') {
     const tabUrl = (await ctx.controller.host.tabs.get(tab.tabId))?.url ?? '';
     throw new LayerError(
       'USER_STEP',
-      `The page asks for an answer in a prompt dialog (${dialogDetail(dialog)}). Answering it is the user's step: nothing was sent.${dialog.hasBrowserHandler ? '' : ' Chrome cannot show this dialog to the user.'}`,
+      `The page asks for a decision in a browser dialog (${dialogDetail(dialog)}). Answering it is the user's step: nothing was sent.${dialog.hasBrowserHandler ? '' : ' Chrome cannot show this dialog to the user.'}`,
       {
         details: {
           reason: 'prompt',

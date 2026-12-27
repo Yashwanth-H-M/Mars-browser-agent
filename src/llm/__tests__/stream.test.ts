@@ -74,6 +74,37 @@ describe('streamTurn', () => {
     expect(result.attempts).toBe(3);
   });
 
+  it.each([120, 30])('respects a 429 cooldown of %i seconds within the agent retry budget', async seconds => {
+    let now = 0;
+    const sent: number[] = [];
+    const scripted = new ScriptedModel(() => {
+      sent.push(now);
+      return now < seconds * 1000
+        ? { error: apiError(429, 'Too many tokens per minute', { 'Retry-After': String(seconds - now / 1000) }) }
+        : { text: 'ok' };
+    });
+    const result = await streamTurn({
+      chat: scripted.chat(),
+      system: '',
+      messages: [{ role: 'user', content: 'x' }],
+      retry: { attempts: 4, baseMs: 1500, maxMs: 30_000 },
+      sleep: async ms => {
+        now += ms;
+      },
+    });
+    console.log('Cooldown seconds', seconds, 'virtual send times (ms)', sent, 'overflow', result.error?.overflow);
+    expect(result.toolCalls).toEqual([]);
+    if (seconds === 30) {
+      expect(sent).toEqual([0, 30_000]);
+      expect(result.text).toBe('ok');
+    } else {
+      expect(sent).toEqual([0]);
+      expect(now).toBe(0);
+      expect(result).toMatchObject({ finish: 'error', attempts: 1, error: { status: 429, overflow: false } });
+      expect(result.error?.message).toContain('120 seconds');
+    }
+  });
+
   it('stops after 3 attempts', async () => {
     const scripted = new ScriptedModel(() => ({ error: apiError(500) }));
     const result = await streamTurn({
@@ -85,6 +116,23 @@ describe('streamTurn', () => {
     expect(result.finish).toBe('error');
     expect(result.attempts).toBe(3);
     expect(result.error?.status).toBe(500);
+  });
+
+  it('keeps status and cooldown guidance without exposing the SDK message or provider body', async () => {
+    const failure = apiError(429, '{"detail":"MARKER_attachment"}', { 'retry-after': '7' });
+    failure.message = 'MARKER_prompt synthetic-test';
+    const scripted = new ScriptedModel([{ error: failure }]);
+    const result = await streamTurn({
+      chat: { ...scripted.chat(), spec: { ...scripted.chat().spec, apiKey: 'synthetic-test' } },
+      system: '',
+      messages: [{ role: 'user', content: 'MARKER_prompt' }],
+      retry: { ...DEFAULT_RETRY, attempts: 1 },
+      sleep: noSleep,
+    });
+    expect(result.error?.status).toBe(429);
+    expect(JSON.stringify(result.error)).not.toMatch(/MARKER_|synthetic-test/);
+    expect(result.error?.message).toMatch(/429.*7 seconds/);
+    expect(scripted.calls).toHaveLength(1);
   });
 
   it('does not retry a client error, and detects an overflow', async () => {
@@ -99,6 +147,7 @@ describe('streamTurn', () => {
     });
     expect(result.attempts).toBe(1);
     expect(result.error?.overflow).toBe(true);
+    expect(result.error?.message).not.toContain('210000');
   });
 
   it('ends the turn with the error once text has streamed, and runs no calls', async () => {
@@ -131,13 +180,44 @@ describe('streamTurn', () => {
 describe('backoffMs', () => {
   it('honours Retry-After and grows exponentially with jitter otherwise', () => {
     expect(backoffMs(1, DEFAULT_RETRY, apiError(429, '', { 'retry-after': '2' }))).toBe(2000);
-    expect(backoffMs(1, DEFAULT_RETRY, apiError(429, '', { 'Retry-After': '120' }))).toBe(30_000);
+    expect(backoffMs(1, DEFAULT_RETRY, apiError(429, '', { 'Retry-After': '120' }))).toBe(120_000);
     expect(backoffMs(1, DEFAULT_RETRY, apiError(500), () => 0)).toBe(500);
     expect(backoffMs(2, DEFAULT_RETRY, apiError(500), () => 1)).toBe(2000);
   });
 });
 
 describe('the limit per local server', () => {
+  it('settles a pre-cancelled local request without waiting for a busy slot', async () => {
+    const held = Promise.withResolvers<void>();
+    const scripted = new ScriptedModel(async () => {
+      await held.promise;
+      return { text: 'ok' };
+    });
+    const chat = scripted.chat({ kind: 'lmstudio', baseUrl: 'http://localhost:1234/v1', maxConcurrent: 1 });
+    const send = (signal?: AbortSignal) =>
+      streamTurn({ chat, signal, system: '', messages: [{ role: 'user', content: 'x' }] });
+    const first = send();
+    const cancelled = send(AbortSignal.abort());
+    const beforeRelease = await Promise.race([
+      cancelled.then(() => true),
+      new Promise<boolean>(r => setImmediate(() => r(false))),
+    ]);
+    held.resolve();
+    const [ok, stopped] = await Promise.all([first, cancelled]);
+    console.log(
+      'Stopped before slot release',
+      beforeRelease,
+      'attempts',
+      stopped.attempts,
+      'provider calls',
+      scripted.calls.length,
+    );
+    expect(ok.text).toBe('ok');
+    expect(beforeRelease).toBe(true);
+    expect(stopped).toMatchObject({ finish: 'aborted', attempts: 0, toolCalls: [] });
+    expect(scripted.calls).toHaveLength(1);
+  });
+
   it('sends one request at a time to a server with one slot', async () => {
     let inFlight = 0;
     let max = 0;

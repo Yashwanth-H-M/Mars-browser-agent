@@ -8,6 +8,7 @@ import {
   keySlot,
   DEFAULT_SETTINGS,
   keysStorage,
+  setSessionKey,
   LOCAL_KINDS,
   providersStorage,
   settingsStorage,
@@ -372,14 +373,14 @@ function ProviderItem({ provider }: { provider: ProviderConfig }) {
     run('save', async signal => {
       await checkIdentity(signal);
       if (value) validateRoute(provider);
-      await keysStorage.set(({ [slot]: _old, ...rest }) => (value ? { ...rest, [slot]: value } : rest));
+      await setSessionKey(provider, value, signal);
     });
   const changeEndpoint = () =>
     run('save', async signal => {
       const baseUrl = endpoint.trim();
       validateRoute({ ...provider, baseUrl });
       await checkIdentity(signal);
-      await keysStorage.set(({ [slot]: _old, ...rest }) => rest);
+      await setSessionKey(provider, '', signal);
       signal.throwIfAborted();
       await providersStorage.set(list => list.map(p => (keySlot(p) === slot ? withBaseUrl(p, baseUrl) : p)));
     });
@@ -412,7 +413,7 @@ function ProviderItem({ provider }: { provider: ProviderConfig }) {
           onClick={() => {
             cancel();
             void providersStorage.set(list => list.filter(p => p.id !== provider.id));
-            void keysStorage.set(({ [keySlot(provider)]: _removed, ...rest }) => rest);
+            void setSessionKey(provider, '');
           }}>
           <TrashIcon size={16} />
         </button>

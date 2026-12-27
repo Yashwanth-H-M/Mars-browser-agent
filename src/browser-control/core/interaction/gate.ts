@@ -36,6 +36,8 @@ export interface GateInput {
 }
 
 export interface GateResult {
+  /** An activation whose effect could not be established needs its own one-time approval. */
+  uncertain?: boolean;
   /** The category, when the action was classified as sensitive (also under the 'never' policy). */
   category: SensitiveCategory | undefined;
   /** The user approved it (now, or earlier for this site). */
@@ -52,6 +54,36 @@ export interface GateResult {
 /** A classification with what it rests on: the category, its reason (names, amount) and, for a submission, where. */
 export interface Judgement extends Classification {
   basis: string;
+  uncertain?: boolean;
+}
+
+/** Page wording alone cannot authorize an otherwise unknown activation. */
+async function routineActivation(
+  ctx: ToolContext,
+  frame: FrameRecord,
+  objectId: string,
+  role: string,
+  facts: FormFacts,
+): Promise<boolean> {
+  if (facts.submitter) return !!facts.form?.search && facts.form.method.toLowerCase() === 'get';
+  if (facts.isLink) {
+    if (role !== 'link' || (facts.tag !== 'a' && facts.tag !== 'area')) return false;
+    const destination = await ctx
+      .tab()
+      .probe!.call<{ kind: string; url: string; method: string } | null>(
+        frame,
+        objectId,
+        'navigationTarget',
+        'activate',
+      );
+    return destination?.kind === 'link' && destination.method === 'GET' && /^https?:\/\//i.test(destination.url);
+  }
+  // Focus a native editor or open the browser's own disclosure or selection UI.
+  return (
+    (facts.textEntry && (facts.tag === 'input' || facts.tag === 'textarea')) ||
+    facts.tag === 'summary' ||
+    facts.tag === 'select'
+  );
 }
 
 let nextPrompt = 1;
@@ -94,6 +126,19 @@ export async function classifyOn(
   // The name Chrome gave is what is classified. A reason quotes the name: when that name holds a masked value, the
   // reason (shown to the user and kept in the audit) quotes the name as it was printed instead.
   const judged = classify({ mode: input.mode, name: input.name, role: input.role, facts, url: input.frame.url });
+  if (
+    ctx.session.handover &&
+    input.mode === 'activate' &&
+    !judged.category &&
+    !(await routineActivation(ctx, input.frame, input.objectId, input.role, facts))
+  ) {
+    return {
+      category: null,
+      uncertain: true,
+      reason: 'This control may change the site. Its effect is unknown. Review this action before allowing it.',
+      basis: JSON.stringify([input.frame.url, input.role, input.name, facts]),
+    };
+  }
   const name = input.name.trim();
   const result =
     input.shown !== undefined && name ? { ...judged, reason: judged.reason.split(name).join(input.shown) } : judged;
@@ -131,8 +176,17 @@ export async function assertJudged(
   gate: GateResult,
   next: string,
 ): Promise<void> {
-  if (ctx.session.confirmPolicy === 'never') return;
+  if (ctx.session.confirmPolicy === 'never' && !ctx.session.handover) return;
   const now = await classifyOn(ctx, input);
+  if (
+    (now.uncertain || gate.uncertain) &&
+    (!gate.uncertain || !now.uncertain || now.basis !== gate.basis || !gate.confirmedByUser)
+  ) {
+    throw new LayerError(
+      'TARGET_CHANGED',
+      `${input.description} changed before ${next}. Observe and request a new decision.`,
+    );
+  }
   if (now.category && now.category !== gate.category) {
     throw new LayerError(
       'TARGET_CHANGED',
@@ -164,6 +218,7 @@ export async function confirmGate(ctx: ToolContext, input: GateInput): Promise<G
   const session = ctx.session;
   const policy = session.confirmPolicy;
   let category: SensitiveCategory | undefined;
+  let uncertain = false;
   let reason = 'not classified';
   let basis: string | undefined;
   if (input.category) {
@@ -172,6 +227,7 @@ export async function confirmGate(ctx: ToolContext, input: GateInput): Promise<G
   } else if (input.mode !== 'none') {
     const result = await classifyOn(ctx, { ...input, mode: input.mode });
     category = result.category ?? undefined;
+    uncertain = !!result.uncertain;
     reason = result.reason;
     basis = result.basis;
   }
@@ -207,7 +263,7 @@ export async function confirmGate(ctx: ToolContext, input: GateInput): Promise<G
     }
     canRemember = decision.canRemember;
   } else {
-    const needed = policy === 'always' || (policy === 'sensitive' && category !== undefined);
+    const needed = uncertain || policy === 'always' || (policy === 'sensitive' && category !== undefined);
     if (!needed) return { category, confirmedByUser: false, prompted: false, reason, basis };
   }
 
@@ -332,7 +388,15 @@ export async function confirmGate(ctx: ToolContext, input: GateInput): Promise<G
   if (!session.decideWrite && answer === 'approve-remember' && category === 'submit') {
     session.rememberedSubmitOrigins.add(origin);
   }
-  return { category, confirmedByUser: true, prompted: true, reason, basis, allowedBy: 'user' };
+  return {
+    category,
+    confirmedByUser: true,
+    prompted: true,
+    reason,
+    basis,
+    allowedBy: 'user',
+    ...(uncertain ? { uncertain: true } : {}),
+  };
 }
 
 /**

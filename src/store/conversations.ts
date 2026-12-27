@@ -2,7 +2,7 @@
 // Each write is awaited until its transaction completes, so an entry the caller was told about is on disk (the intent
 // record before a mutation relies on this).
 import { db } from './db';
-import type { Conversation, Entry, EntryBody, PermissionMode, RunRecord, StoredBlob } from './types';
+import type { Conversation, Entry, EntryBody, PermissionMode, RunRecord, StoredBlob, ToolCheckpoint } from './types';
 
 export const TITLE_LENGTH = 60;
 
@@ -100,10 +100,13 @@ export async function deleteConversation(id: string): Promise<void> {
 export async function appendEntry<T extends EntryBody>(
   conversationId: string,
   body: T,
-  options: { parentId?: string | null; keepLeaf?: boolean; id?: string } = {},
+  options: { parentId?: string | null; keepLeaf?: boolean; id?: string; checkpoint?: ToolCheckpoint } = {},
 ): Promise<Entry & T> {
   const database = await db();
-  const tx = database.transaction(['conversations', 'entries'], 'readwrite');
+  const tx = database.transaction(
+    options.checkpoint ? ['conversations', 'entries', 'runs'] : ['conversations', 'entries'],
+    'readwrite',
+  );
   const conversations = tx.objectStore('conversations');
   const conversation = await conversations.get(conversationId);
   if (!conversation) {
@@ -117,6 +120,16 @@ export async function appendEntry<T extends EntryBody>(
     conversationId,
     at: now(),
   } as Entry & T;
+  // A worker restart must never leave a result without its verification requirements.
+  if (options.checkpoint) {
+    const runs = tx.objectStore('runs');
+    const current = await runs.get(conversationId);
+    if (current && current.runId !== options.checkpoint.runId) {
+      await tx.done;
+      throw new Error('A new run replaced this action before its result could be recorded.');
+    }
+    if (current) await runs.put({ ...current, ...options.checkpoint, leafEntryId: entry.id, updatedAt: entry.at });
+  }
   await tx.objectStore('entries').put(entry);
   if (!options.keepLeaf) await conversations.put({ ...current(conversation), leafId: entry.id, updatedAt: entry.at });
   await tx.done;
@@ -181,6 +194,20 @@ export async function getRun(conversationId: string): Promise<RunRecord | undefi
   return (await db()).get('runs', conversationId);
 }
 
+/** An older worker operation must neither overwrite another run nor discard concurrent journal fields. */
+export async function patchRun(conversationId: string, runId: string, patch: Partial<RunRecord>) {
+  const tx = (await db()).transaction('runs', 'readwrite');
+  const current = await tx.store.get(conversationId);
+  if (!current || current.runId !== runId) {
+    await tx.done;
+    return current;
+  }
+  const next = { ...current, ...patch, conversationId, runId, updatedAt: now() };
+  await tx.store.put(next);
+  await tx.done;
+  return next;
+}
+
 export async function putRun(run: RunRecord): Promise<void> {
   await (await db()).put('runs', { ...run, updatedAt: now() });
 }
@@ -191,6 +218,16 @@ export async function listRuns(): Promise<RunRecord[]> {
 
 export async function putBlob(blob: StoredBlob): Promise<void> {
   await (await db()).put('blobs', blob);
+}
+
+/** Only discard this panel's unsent IDs. A worker may already have claimed one. */
+export async function discardDraftBlobs(ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  const tx = (await db()).transaction('blobs', 'readwrite');
+  for (const id of ids) {
+    if ((await tx.store.get(id))?.conversationId === '') await tx.store.delete(id);
+  }
+  await tx.done;
 }
 
 export async function getBlob(id: string): Promise<StoredBlob | undefined> {
