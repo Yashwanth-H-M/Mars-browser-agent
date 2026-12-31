@@ -2,7 +2,7 @@
 
 [Setup and modes](README.md) · [Source commit](https://github.com/Yashwanth-H-M/Mars-browser-agent/commit/4873ff2964088184108f6314b95b03d12f64c853) · [Merge into main](https://github.com/Yashwanth-H-M/Mars-browser-agent/pull/1)
 
-Mars v0.12.27 has completed maintainer acceptance testing and is approved for release. The current GitHub release is labeled a prerelease. The merged source is available on `main`, and the compiled extension is available from [GitHub Releases](https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/tag/v0.12.27).
+Mars v0.12.27 is the maintainer-approved stable release. The merged source is available on `main`, and the compiled extension is available from [GitHub Releases](https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/tag/v0.12.27).
 
 ## Changes since v0.12.26
 

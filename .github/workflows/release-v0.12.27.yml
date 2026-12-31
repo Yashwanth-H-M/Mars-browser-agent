@@ -1,11 +1,11 @@
-name: Publish Mars v0.12.27 testing preview
+name: Promote Mars v0.12.27 to stable
 
 on:
   push:
     branches:
       - main
     paths:
-      - releases/Mars-0.12.27-WXT.zip
+      - .github/workflows/release-v0.12.27.yml
 
 permissions:
   contents: write
@@ -22,20 +22,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Verify packaged extension
-        run: |
-          printf '%s  %s\n' '9fc75eff2845196b8509109e2e48c792fe842eaf83c9ea9a6461c7e564c3656a' 'releases/Mars-0.12.27-WXT.zip' | sha256sum -c -
-          unzip -t releases/Mars-0.12.27-WXT.zip
-          unzip -p releases/Mars-0.12.27-WXT.zip manifest.json | jq -e '.version == "0.12.27" and .manifest_version == 3'
-      - name: Publish version-specific prerelease
+      - name: Verify existing release and promote without replacing assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view v0.12.27 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release already exists; refusing to overwrite it."
-            exit 1
-          fi
-          gh release create v0.12.27 releases/Mars-0.12.27-WXT.zip \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Mars v0.12.27 — Testing Preview" --prerelease \
-            --notes-file releases/v0.12.27-notes.md
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/v0.12.27" > release.json
+          jq -e '.id == 505316105 and .tag_name == "v0.12.27" and .draft == false and (.assets | any(.id == 977844471 and .name == "Mars-0.12.27-WXT.zip" and .digest == "sha256:9fc75eff2845196b8509109e2e48c792fe842eaf83c9ea9a6461c7e564c3656a"))' release.json
+          gh release edit v0.12.27 --repo "$GITHUB_REPOSITORY" --title "Mars v0.12.27" --prerelease=false --latest --notes-file releases/v0.12.27-notes.md
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/v0.12.27" | jq -e '.id == 505316105 and .prerelease == false and .draft == false and (.assets | any(.id == 977844471 and .digest == "sha256:9fc75eff2845196b8509109e2e48c792fe842eaf83c9ea9a6461c7e564c3656a"))'

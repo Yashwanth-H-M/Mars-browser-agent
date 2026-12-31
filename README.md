@@ -5,11 +5,11 @@
   <p>Turn a natural-language goal into a browser workflow. Ask about the page, guide an agent, or let Mars work through routine tasks in your own browser.</p>
   <p><a href="https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/download/v0.12.27/Mars-0.12.27-WXT.zip"><strong>⬇ Download Mars v0.12.27 — Extension ZIP</strong></a></p>
   <p><a href="#quick-start">Quick start</a> · <a href="https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/tag/v0.12.27">Release notes</a> · <a href="SECURITY.md">Security</a> · <a href="PRIVACY.md">Privacy</a> · <a href="LICENSE">Apache-2.0</a></p>
-  <p><strong>v0.12.27 · Maintainer-tested build · Chrome 125+ · Bring your own model</strong></p>
+  <p><strong>v0.12.27 · Stable release · Chrome 125+ · Bring your own model</strong></p>
 </div>
 
 > [!IMPORTANT]
-> **Release status:** The maintainer confirmed completion of acceptance testing and approved v0.12.27 for release on December 31, 2026. The existing GitHub download is currently labeled a prerelease. GitHub CI passed, including 1,171 offline tests; four live-provider checks were skipped in that recorded run. Turbo can make real changes without routine approval prompts. Review the [security guidance](SECURITY.md) before enabling it.
+> **Release status:** The maintainer confirmed completion of acceptance testing and approved v0.12.27 for release on December 31, 2026. GitHub CI passed, including 1,171 offline tests; four live-provider checks were skipped in that recorded run. Turbo can make real changes without routine approval prompts. Review the [security guidance](SECURITY.md) before enabling it.
 
 ## From intention to action
 
