@@ -1,28 +1,38 @@
-# Privacy Policy for Mars
+# Mars privacy guide
 
-Mars is an open-source browser extension for Chrome and Edge maintained by **Yashwanth H M**. This page explains where its AI requests go, what its browser permissions allow, and what it stores.
+Mars v0.12.27 runs as a browser extension. It does not require a Mars account. The model or transcription service you select can receive data from your browser. Review your provider’s retention and training terms before using a private page.
 
-## What gets sent to a model
+## What leaves the browser
 
-Mars runs in your browser and does not require a Mars account or use a Mars-operated backend for model requests. It connects directly to the endpoint you configure.
+| When you use | What can be sent | Destination |
+| --- | --- | --- |
+| Chat | Your question, conversation text, page title, page address without its query or fragment, and a masked page excerpt. A vision model can also receive a masked viewport image. | The selected model endpoint |
+| Agent or Turbo | Your task, relevant history, settings that shape the prompt, tool results, page content, addresses, screenshots and relevant attachments | The selected model endpoint |
+| Browser actions | Search terms, form entries, messages, published content or attached files used in the task | The website receiving the action |
+| Voice input | Recorded audio for transcription when you use that feature | The configured transcription service |
+| Model discovery and tests | Authenticated model-list or test requests, depending on the provider | The endpoint being configured |
 
-- **Cloud models:** Mars sends your prompts and relevant page content, such as text and page outlines, to your chosen provider. If you use a feature that sends screenshots or records voice for transcription, the corresponding image or audio can also be sent to the provider configured for that feature. That provider’s terms and privacy policy apply.
-- **Local models:** Mars sends local requests to a loopback address. Server software can forward those requests elsewhere. A custom endpoint hosted elsewhere is not on-device, even if it uses an OpenAI-compatible API. Ordinary website traffic and any separately configured cloud features still work independently of the model endpoint you choose.
+A cloud provider can receive data outside your device. Ollama and LM Studio integrations use loopback addresses. Check the local server’s configuration because it may forward requests. A remote OpenAI-compatible endpoint can also receive your data. Ordinary site traffic and separately configured voice services remain independent of the model selection.
 
-### Page-aware Chat and automatic Turbo
+## How Chat reads a page
 
-Each Chat message can send a current-page excerpt, title, URL without the query or fragment, and a masked viewport image for vision models. Captures stay out of saved Chat messages, though answers can quote the page. Switching pages can change what the next request shares. Masking is imperfect. Only use Chat on pages you are comfortable sharing with the chosen provider. Block sensitive sites in Settings → Permissions.
+Each message can trigger a fresh capture from the active web tab associated with the panel. Mars checks the site policy and document identity. If the tab is unavailable, blocked, busy or changes during capture, Chat can answer from the conversation alone.
 
-Turbo can submit, send, grant website access, delete, upload conversation attachments and save files without asking. Use Agent when you want review. Chrome still controls extension permissions.
+The excerpt is limited to **32,000 characters** and may be shorter for a small model context. The screenshot, when available, covers the viewport. Captures are attached to the current request in memory. Mars does not append these raw captures to saved Chat messages, but an answer can quote the page and become part of history.
 
-## Browser permissions
+Masking can miss private information in ordinary text, titles, URL paths and images. Switching pages changes what the next message can share. Use **Settings → Permissions → Block** for sensitive sites. Blocking future access cannot recall data already transmitted.
 
-Mars uses Chrome’s debugger and requests broad site access so it can inspect pages, navigate, and perform actions in the tabs involved in a task. Only use it on pages you’re comfortable exposing to the provider you configured. Avoid using a cloud model on pages with sensitive content unless you have permission and understand how the provider handles it.
+## What stays in the browser
 
-## Keys and diagnostics
+- **New API keys** use extension session storage, scoped to the provider configuration. Reconnect after the browser session ends. Older builds may have left keys in persistent storage. **Settings → Data → Remove old keys** removes that legacy entry independently of current session keys. Revoke exposed credentials with the provider.
+- **Conversation history and attachments** persist locally. Browser tasks can record page details, tool results and task progress. Selecting another model for an existing conversation can forward prior content to a different service. Start a new conversation to keep histories separate.
+- **Preferences and site rules** persist across sessions. Review the deletion controls under **Settings → Data**. Removing local data does not delete files already downloaded, site changes or copies held by a provider.
+- **Diagnostic exports** can include prompts, page text, URLs and action details. Inspect and redact them before sharing. Do not attach raw exports to public issues.
 
-New keys use extension session storage and expire when the browser session ends. Each is scoped to its provider profile, type and address. Keys from earlier builds may remain in local storage. Settings → Data → Remove old keys deletes that legacy entry without reading the values or clearing current session keys. This does not revoke credentials or guarantee forensic erasure. Revoke at the provider if exposure is suspected. Choosing a new model for an existing conversation can forward earlier messages, page details and attachments to that model. Use a new conversation to keep this history separate.
+## Permissions and optional reporting
 
-Diagnostic logs are stored in the browser and can be exported. They may include prompts, page excerpts or outlines, and details of actions. Review an export for private information before sharing it.
+The product requests broad host access, debugger access and other [manifest permissions](src/ui/manifest-permissions.ts). Optional permissions cover tab groups, notifications, downloads and opening downloads. Microphone access is separate. Turbo can act without a Mars review card. See [Security](SECURITY.md) before enabling it.
 
-See the [Security Policy](SECURITY.md) for reporting instructions.
+The [default settings](src/store/settings.ts) turn daily activity reporting and usage counts off. Upgrades may retain an earlier choice. Review both switches under **Settings → Data → Privacy**. In a production build configured with a PostHog destination, enabled reporting can send daily activity flags, environment information and aggregate usage or error counts. The [payload definitions](src/extension/analytics-payload.ts) and [worker](src/extension/analytics.ts) describe the fields and sending conditions. The build needs a configured destination to send production analytics.
+
+[Back to setup](README.md) · [Report a vulnerability](SECURITY.md#report-a-vulnerability)

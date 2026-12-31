@@ -1,72 +1,48 @@
-# Mars Performance & Speed Optimizations Master Guide
+# Performance and resource limits
 
-This document details the complete performance architecture of **Mars**, documenting the engineering optimizations across all subsystems: Browser Control, In-Page Probes, CDP Host Connection, Agent Runtime, Context Management, and UI Storage.
+Mars v0.12.27 limits concurrent reads, reduces repeated page content and queues requests to local models. The values below are implementation limits. There is no verified latency, token-saving percentage or comparison against another browser agent for this build.
 
----
+## How work is scheduled
 
-## 1. Executive Summary: Latency Breakdown & Breakthroughs
+| Path | Current behavior | What to measure |
+| --- | --- | --- |
+| Browser reads | [AgentLoop](src/agent/loop.ts) groups consecutive independent reads. A group holds at most three calls in Agent or six in Turbo. | Group size, wall time and distinct browser calls |
+| Repeated observations | Identical `snapshot`, `find` or `read` arguments in a group can share work. Each call retains a result. | Requested calls, actual reads and returned content size |
+| Page changes | Writes remain ordered. Intermediate actions can omit an observation, and the last action can request a difference view. The loop still checks outcomes. | Time to verified result, missing observations and duplicate dispatches |
+| Chat | [Page capture](src/extension/chat-page.ts) requests a text excerpt capped at 32,000 characters. Vision adds an optional viewport capture with a separate size check. | Capture time, characters sent, image size and truncation |
+| Model calls | [Streaming](src/llm/stream.ts) uses a [queue](src/llm/limiter.ts) for a configured concurrency limit, keyed by provider kind and endpoint. | Queue wait, provider latency, attempts and rate-limit delays |
 
-In traditional web agent implementations, a multi-step task often suffers from massive cumulative latency:
-- **Sequential Tool Turns:** 5–10s per action.
-- **Brittle Settle Polling:** 600ms–2000ms mandatory wait per click.
-- **Context Bloat:** Request payloads growing from 10k to 70k tokens, triggering HTTP 429 rate limit backoffs of 45–55 seconds every 5 questions.
-- **Redundant CDP Roundtrips:** Dozens of serialized DOM calls per interaction.
+A larger group helps only if the reads are independent. In the browser-task loop, cloud turns wait until at least 1,200 ms have elapsed since the previous model turn ended. Local and scripted models skip this delay. A provider can still throttle requests. Mars honors a provider’s retry delay and can stop if the delay exceeds the automatic retry budget. Stop can cancel a queued request. A provider may finish work it has already received.
 
-### Mars Performance Comparison:
+## Context management
 
-| Operation | Traditional Web Agents | Mars Engine | Speedup |
-| :--- | :--- | :--- | :--- |
-| **Action Settle Cycle** | 600ms – 1,500ms fixed sleep | **30ms – 60ms** adaptive settle | **~25x faster** |
-| **Element Coordinate Stability** | 50ms – 150ms extra sleep | **< 15ms** cached quad validation | **~10x faster** |
-| **Sequential Action Sequence** | 3 LLM turns (~15s) | **1 single-turn batch (~1.2s)** | **~12x faster** |
-| **Per-Turn Inference Latency** | 4,500ms (70k token context) | **1,100ms** (12k elided context) | **~4x faster** |
-| **Long-Run Exam Stability (20+ Qs)**| Stalls for 50s every 5 questions | **Continuous zero-stall execution**| **Zero 429s** |
-| **Outline Serialization Overhead** | Unbounded (50k+ chars) | **Capped at 16k chars budget** | **~70% less data** |
+[Elision](src/agent/elision.ts) can replace superseded observations with short references. The model’s context window sets the starting threshold.
 
----
+| Context window in tokens | Fraction used for the threshold |
+| --- | --- |
+| Up to 32,768 | 65% |
+| 32,769–65,536 | 70% |
+| 65,537–131,072 | 75% |
+| Above 131,072 | 80% |
 
-## 2. Key Optimization Subsystems
+The effective threshold is the smaller of that fraction, rounded down, and the window minus the reserved output allowance. The reserve is capped at one quarter of the window. These are estimates, and a provider may count tokens differently.
 
-### 2.1 Proactive Context Elision & Turn Pacing (Rate Limit Elimination)
-* **Problem:** In multi-question exams (e.g. 15–25 questions), each turn appended full DOM outlines. By question 5, requests grew to 30,000 tokens; by question 15, to 70,000 tokens. Rapidly sending 50k–70k tokens burned through API Tokens-Per-Minute (TPM) quotas, triggering 45s–55s rate limit retries.
-* **Solution:**
-  - **Dynamic Outline Elision:** When conversation tokens exceed 16,000, Mars automatically identifies older, superseded DOM outlines and replaces them with compact stubs (`[tab 1 rev 2: page content elided]`).
-  - **Single Active Outline:** The active question's outline is preserved completely intact.
-  - **80% TPM Reduction:** Conversation requests stay lean (~10k–14k tokens) regardless of how many questions are answered.
-  - **Adaptive Cloud Turn Pacing:** Cloud model calls maintain a 1.2-second minimum interval between inferences to prevent bursting past provider Requests-Per-Minute (RPM) ceilings.
+[Compaction](src/agent/compaction.ts) can combine an action ledger and a model summary for older turns. Earlier user messages and question exchanges remain in order. The loop records context edits so a restart can reconstruct the request. [Completion checks](src/agent/completion.ts) keep unresolved work visible.
 
----
+## Reproduce the offline checks
 
-### 2.2 Settle Polling & Evidence Engine
-* **Problem:** Conventional agents wait through fixed multi-hundred-millisecond timeouts on every click, even when the DOM updates instantly.
-* **Solution:**
-  - Replaced fixed polling with an adaptive 30ms settle check loop.
-  - As soon as DOM mutations stabilize and microtasks flush, the action immediately concludes.
-  - If a page has persistent background analytics requests, Mars does not freeze—it verifies the target element's postcondition state and returns immediately.
+From the source directory after [setup](CONTRIBUTING.md), run the focused tests.
 
----
+```sh
+corepack pnpm exec vitest run src/agent/__tests__/elision.test.ts src/agent/__tests__/compaction.test.ts src/agent/__tests__/overflow-recovery.test.ts
+corepack pnpm exec vitest run src/agent/__tests__/loop.test.ts src/llm/__tests__/stream.test.ts src/extension/__tests__/chat.test.ts
+```
 
-### 2.3 Atomic Action Batching & Verification Debt Clearance
-* **Problem:** Multi-step actions (such as selecting a radio choice, clicking Submit, and clicking Next) traditionally required separate LLM roundtrips because the agent needed to observe each intermediate result before proceeding.
-* **Solution:**
-  - Mars executes multiple actions emitted in a single turn sequentially.
-  - Intermediate actions execute with `observe: 'none'` (0ms observation delay).
-  - The terminal mutating action in the batch executes with `observe: 'diff'`.
-  - The resulting diff retroactively clears verification debt for all preceding actions in the batch, allowing immediate progression without extra turns.
+## Compare two builds
 
----
+1. Pin both commits and record the browser, machine, model, provider, mode, permissions, fixture and requested outcome. Use synthetic data.
+2. Run identical tasks with fresh state for each attempt. Separate cold starts from warm runs and text requests from vision requests.
+3. Measure from panel submission until the expected state is verified. Track missing outcomes, duplicate writes, model calls, actual token usage when available and time spent waiting for retries.
+4. Publish the number of attempts, completion rate and timing distribution for each build. Include failures and the procedure. Keep offline test duration separate from browser-task timing.
 
-### 2.4 High-Throughput Perception & DOM Capping
-* **Problem:** Unbounded accessibility trees and layout snapshots can overwhelm browser IPC and LLM context windows on data-heavy websites.
-* **Solution:**
-  - Outline serialization is capped to a strict budget (maximum 16,000 characters).
-  - Large non-interactive layout containers (`div`, `section`, `header`) with excessive text are pruned out, keeping the tree focused on actionable controls.
-  - Native checkboxes and radio buttons hidden by custom CSS (`opacity: 0`, `display: none`) are automatically promoted onto their rendered clickable containers.
-
----
-
-### 2.5 Storage & Serialization Efficiency
-* **Problem:** Deserializing entire IndexedDB conversation branches on every turn added unnecessary CPU lag on the worker thread.
-* **Solution:**
-  - Branch walking walks parent IDs backwards ($O(D)$) rather than scanning all records ($O(N)$).
-  - Run records and receipts are serialized compactly with zero redundant cloning.
+See [verification status](README_IMPROVEMENTS.md) for the evidence available today.

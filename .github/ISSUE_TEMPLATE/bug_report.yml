@@ -1,80 +1,27 @@
-name: Bug Report
-description: Create a report to help us improve Mars
+name: Bug report
+description: Report a reproducible problem with Mars
 title: '[Bug]: '
 labels: ['bug', 'needs-triage']
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to fill out this bug report!
+        This issue will be public. Use synthetic examples and redact URLs, page data and logs.
+        For suspected vulnerabilities or data leaks, follow [Security](https://github.com/Yashwanth-H-M/Mars-browser-agent/blob/main/SECURITY.md).
 
   - type: input
     id: version
     attributes:
-      label: Mars Version
-      description: What version of Mars are you running?
-      placeholder: e.g., 0.3.0
-    validations:
-      required: true
-
-  - type: textarea
-    id: description
-    attributes:
-      label: Bug Description
-      description: A clear and concise description of what the bug is
-      placeholder: Tell us what happened...
-    validations:
-      required: true
-
-  - type: textarea
-    id: reproduction
-    attributes:
-      label: Steps to Reproduce
-      description: Steps to reproduce the behavior
-      placeholder: |
-        1. My prompt is '...'
-        2. I click '...'
-        3. I see '...'
-    validations:
-      required: true
-
-  - type: dropdown
-    id: browser
-    attributes:
-      label: Browser
-      description: Which browser are you using? Chrome and Edge are supported.
-      options:
-        - Chrome
-        - Edge
-        - Other (please specify in description)
-    validations:
-      required: true
-
-  - type: dropdown
-    id: llm_provider
-    attributes:
-      label: LLM Service Provider
-      description: Which LLM service provider are you using?
-      options:
-        - Anthropic
-        - OpenAI
-        - Google Gemini
-        - OpenRouter
-        - xAI Grok
-        - DeepSeek
-        - Mistral
-        - Ollama
-        - LM Studio
-        - Other OpenAI-compatible (please specify in description)
+      label: Mars version and build source
+      placeholder: 0.12.27, built from source at 4873ff2
     validations:
       required: true
 
   - type: input
-    id: model
+    id: browser
     attributes:
-      label: Model
-      description: Which model and reasoning effort were you using?
-      placeholder: e.g., claude-sonnet-5-5, Low
+      label: Browser version and operating system
+      description: Include the browser name and whether you used a clean profile.
     validations:
       required: true
 
@@ -82,15 +29,44 @@ body:
     id: mode
     attributes:
       label: Mode
-      description: Which mode was the agent in?
       options:
-        - Ask
-        - Auto
+        - Chat
+        - Agent
+        - Turbo
+        - Setup or settings
     validations:
-      required: false
+      required: true
+
+  - type: input
+    id: model
+    attributes:
+      label: Provider and model
+      description: Include the reasoning setting if relevant. Omit API keys and private endpoint addresses.
+
+  - type: input
+    id: permissions
+    attributes:
+      label: Site rule and optional permissions
+      description: Mention any Ask or Block rule and relevant permissions such as downloads.
 
   - type: textarea
-    id: screenshots
+    id: reproduction
     attributes:
-      label: Screenshots
-      description: If applicable, add screenshots to help explain your problem
+      label: Steps to reproduce
+      description: Use a public test page or a minimal fixture with fictional data.
+    validations:
+      required: true
+
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and observed behavior
+      description: Describe what the page did, what Mars reported and whether the action ran more than once.
+    validations:
+      required: true
+
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Redacted evidence
+      description: Include only relevant, sanitized error text or screenshots. Never attach a full task export.
