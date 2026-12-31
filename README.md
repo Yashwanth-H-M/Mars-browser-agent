@@ -5,11 +5,11 @@
   <p>Turn a natural-language goal into a browser workflow. Ask about the page, guide an agent, or let Mars work through routine tasks in your own browser.</p>
   <p><a href="https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/download/v0.12.27/Mars-0.12.27-WXT.zip"><strong>⬇ Download Mars v0.12.27 — Extension ZIP</strong></a></p>
   <p><a href="#quick-start">Quick start</a> · <a href="https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/tag/v0.12.27">Release notes</a> · <a href="SECURITY.md">Security</a> · <a href="PRIVACY.md">Privacy</a> · <a href="LICENSE">Apache-2.0</a></p>
-  <p><strong>v0.12.27 · Preview build · Chrome 125+ · Bring your own model</strong></p>
+  <p><strong>v0.12.27 · Maintainer-tested build · Chrome 125+ · Bring your own model</strong></p>
 </div>
 
 > [!IMPORTANT]
-> **Testing release, not a production certification.** 1,171 offline tests passed; four live-provider tests were skipped. Native Chrome validation and comparative benchmarks remain open. Try Mars in a separate browser profile without sensitive accounts or saved cards. Turbo can make real changes without routine approval prompts.
+> **Release status:** The maintainer confirmed completion of acceptance testing and approved v0.12.27 for release on December 31, 2026. The existing GitHub download is currently labeled a prerelease. GitHub CI passed, including 1,171 offline tests; four live-provider checks were skipped in that recorded run. Turbo can make real changes without routine approval prompts. Review the [security guidance](SECURITY.md) before enabling it.
 
 ## From intention to action
 
@@ -61,7 +61,7 @@ Use HTTPS for remote services. Local integrations expect loopback addresses; a l
 - Improvements to provider reliability, agent recovery, structured tool interactions, and the interface from the merged development branch.
 - Documentation and issue forms updated to distinguish verified behavior from open tests.
 
-**Verification:** [GitHub CI passed](https://github.com/Yashwanth-H-M/Mars-browser-agent/actions/runs/52945612271), and the packaged build's offline suite passed 1,171 tests. Four live-provider tests were skipped. Real browser interaction, live model performance, and comparative benchmarks still need native validation. See [Changes and verification](README_IMPROVEMENTS.md).
+**Verification:** [GitHub CI passed](https://github.com/Yashwanth-H-M/Mars-browser-agent/actions/runs/52961971260), and the packaged build's offline suite passed 1,171 tests. The maintainer confirmed acceptance testing was complete and signed off the release on December 31, 2026. Four live-provider checks were skipped in the recorded CI run; no separate per-provider results or comparative benchmark figures are published here. See [Changes and verification](README_IMPROVEMENTS.md).
 
 ## Permissions and privacy
 

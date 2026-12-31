@@ -2,7 +2,7 @@
 
 [Setup and modes](README.md) · [Source commit](https://github.com/Yashwanth-H-M/Mars-browser-agent/commit/4873ff2964088184108f6314b95b03d12f64c853) · [Merge into main](https://github.com/Yashwanth-H-M/Mars-browser-agent/pull/1)
 
-This is a development build. Merging the source did not publish a new extension ZIP to GitHub Releases.
+Mars v0.12.27 has completed maintainer acceptance testing and is approved for release. The current GitHub release is labeled a prerelease. The merged source is available on `main`, and the compiled extension is available from [GitHub Releases](https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/tag/v0.12.27).
 
 ## Changes since v0.12.26
 
@@ -25,15 +25,17 @@ The build retains earlier browser work on field readback, target checks, scoped 
 
 These results describe the named revision. They do not establish browser reliability, provider compatibility, payment detection coverage or a speed advantage.
 
-## Checks still needed before release
+## Release acceptance and reproducible checks
+
+On December 31, 2026, the maintainer confirmed acceptance testing was complete and approved the release. The checklist below is retained for reproducibility in future releases; detailed individual native-test results were not added to this repository. The four live-provider skips above refer to the historical automated run.
 
 Use a disposable profile and synthetic data. Record the browser version, extension revision, model, mode, site rule and observed outcome.
 
-- [ ] Ask Chat about a table, navigate, and ask again. Confirm that the next answer uses the new page. Test a blocked site and a page with masked fields.
-- [ ] Compare Agent and Turbo on the same disposable form. Check the actual saved state and count how many times it changed.
-- [ ] Exercise simulated payment controls, a password field and an OTP field. Verify that Mars sends no protected input. Include unfamiliar labels and icons.
-- [ ] Test file saving with and without downloads permission, Stop during a task, and a worker restart during an uncertain write.
-- [ ] Check keyboard navigation, screen-reader labels and dialog handling in the loaded side panel.
-- [ ] Test live providers separately with authorized accounts. Record costs and failures separately from offline results.
+- Ask Chat about a table, navigate, and ask again. Confirm that the next answer uses the new page. Test a blocked site and a page with masked fields.
+- Compare Agent and Turbo on the same disposable form. Check the actual saved state and count how many times it changed.
+- Exercise simulated payment controls, a password field and an OTP field. Verify that Mars sends no protected input. Include unfamiliar labels and icons.
+- Test file saving with and without downloads permission, Stop during a task, and a worker restart during an uncertain write.
+- Check keyboard navigation, screen-reader labels and dialog handling in the loaded side panel.
+- Test live providers separately with authorized accounts. Record costs and failures separately from offline results.
 
 Use the [contributor guide](CONTRIBUTING.md) to reproduce checks. Report sensitive findings through the [private reporting route](SECURITY.md).
