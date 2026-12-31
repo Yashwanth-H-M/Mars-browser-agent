@@ -314,6 +314,27 @@ export function isNativeControl(node: LayoutNode): boolean {
 /** The layout signals for one node: why it looks actionable, or null. */
 export function layoutSignal(node: LayoutNode, parent: LayoutNode | undefined, doc?: LayoutDocument): string | null {
   if (node.tag === 'body' || node.tag === 'html' || node.tag === 'label') return null;
+  if (
+    node.tag === 'canvas' &&
+    node.bounds &&
+    node.bounds[2] >= 32 &&
+    node.bounds[3] >= 32 &&
+    node.styles['pointer-events'] !== 'none'
+  )
+    return 'canvas';
+
+  // Some drawing apps use pointer handlers on plain divs. Appearance only establishes
+  // a candidate. Input still requires live hit testing, revalidation and the write gate.
+  if (parent && node.tag === 'div' && node.styles['pointer-events'] !== 'none') {
+    const inGroup = (cls: string, child: string) =>
+      (parent.attrs.class ?? '').split(/\s+/).includes(cls) && (node.attrs.class ?? '').split(/\s+/).includes(child);
+    if (inGroup('tools', 'tool') && node.attrs.title?.trim()) return 'paint-tool';
+    if (
+      inGroup('palette', 'color-button') &&
+      /^(?:#[a-f0-9]{3,8}|rgba?\([\d.,%\s]+\))$/i.test(node.attrs['data-color'] ?? '')
+    )
+      return 'paint-color';
+  }
   if (isNativeControl(node)) return 'native control';
   if ('contenteditable' in node.attrs && node.attrs.contenteditable !== 'false') return 'contenteditable';
   const tabindex = Number(node.attrs.tabindex);
@@ -385,6 +406,9 @@ export function layoutSignal(node: LayoutNode, parent: LayoutNode | undefined, d
 
 /** The role shown for a layout-only node: from its tag, or what it does. */
 export function layoutRole(node: LayoutNode, signal: string): string {
+  if (signal === 'paint-tool' || signal === 'paint-color') return signal;
+  if (signal === 'canvas') return 'canvas';
+  if (node.attrs.role === 'slider') return 'slider';
   if (signal === 'code editor') return 'textbox';
   if (signal === 'draggable') return 'draggable';
   if (signal === 'droppable') return 'droppable';

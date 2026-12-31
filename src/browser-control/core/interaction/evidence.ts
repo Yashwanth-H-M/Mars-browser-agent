@@ -123,7 +123,10 @@ export class Evidence {
       }),
       cdp.on('Page.navigatedWithinDocument', params => {
         const { frameId, url } = params as { frameId: string; url: string };
-        if (frameId === topology.mainFrameId() && !this.#navigation) this.#navigation = { url, kind: 'same-document' };
+        // An SPA can replace a transient URL before the results settle. Keep the last
+        // main-frame location without obscuring an actual document replacement.
+        if (frameId === topology.mainFrameId() && this.#navigation?.kind !== 'new-document')
+          this.#navigation = { url, kind: 'same-document' };
       }),
       cdp.on('Page.lifecycleEvent', params => {
         const p = params as { frameId: string; name: string };
@@ -236,7 +239,7 @@ export class Evidence {
    * Polls until a new document commits, a dialog or new tab appears, the expectation is met, the evidence is the
    * same on two polls with no tracked request in flight, or the cap.
    */
-  async settle(expect?: Expectation): Promise<EvidenceResult> {
+  async settle(expect?: Expectation, waitForNavigation = false): Promise<EvidenceResult> {
     const start = performance.now();
     let previous = '';
     let met: ActionReceipt['postcondition'] | undefined;
@@ -253,6 +256,8 @@ export class Evidence {
           break;
         }
         if (this.#dialog || this.#newTab || !this.#tab.probe) break;
+        // A changed input alone can settle before the search response commits.
+        if (waitForNavigation && !this.#navigation && performance.now() - start < NAVIGATION_READY_MS) continue;
         if (expect) {
           met = await checkExpectation(this.ctx, this.target, expect, this.#maskedBefore).catch(() => undefined);
           if (met?.status === 'met') break;
@@ -448,7 +453,7 @@ export async function withEvidence<T extends { dialog?: DialogInfo }>(
   ctx: ToolContext,
   target: ResolvedTarget | null,
   expect: Expectation | undefined,
-  options: { masked?: boolean },
+  options: { masked?: boolean; waitForNavigation?: boolean },
   dispatch: () => Promise<T>,
 ): Promise<{ outcome: T; evidence: EvidenceResult }> {
   const evidence = await Evidence.begin(ctx, target, options);
@@ -460,7 +465,7 @@ export async function withEvidence<T extends { dialog?: DialogInfo }>(
     throw error;
   }
   evidence.noteDialog(outcome.dialog);
-  const result = await evidence.settle(expect);
+  const result = await evidence.settle(expect, options.waitForNavigation);
   if (result.dialog) {
     const detail = dialogDetail(result.dialog);
     if (!ctx.tab().pending.some(p => p.kind === 'dialog' && p.detail === detail))

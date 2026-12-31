@@ -31,7 +31,9 @@ export function storedResult(result: Result, sharedReadOf?: string): unknown {
   const data = result.data as Record<string, unknown> | undefined;
   const lean =
     data && typeof data === 'object'
-      ? Object.fromEntries(Object.entries(data).filter(([k]) => k !== 'base64' && k !== 'snapshot'))
+      ? Object.fromEntries(
+          Object.entries(data).filter(([k]) => k !== 'base64' && k !== 'snapshot' && k !== 'readSource'),
+        )
       : data;
   return {
     ok: result.ok,

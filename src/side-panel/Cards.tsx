@@ -103,7 +103,7 @@ function WriteCard({ prompt, answer }: { prompt: OpenPrompt; answer: (a: unknown
       {d.destinationHost ? <Line muted>{t('card.destinationHost', { host: plain(d.destinationHost) })}</Line> : null}
       {d.intent ? <Line muted>{t('card.agentPurpose', { purpose: plain(d.intent) })}</Line> : null}
       <Line muted>{t('card.reason', { reason: plain(d.reason) })}</Line>
-      {!canRemember && site ? <Line muted>{t('card.siteAsks')}</Line> : null}
+      {d.siteAsks === true && site ? <Line muted>{t('card.siteAsks')}</Line> : null}
       <Buttons>
         <button type="button" className={primary} onClick={() => answer('approve')}>
           {t('card.allowOnce')}

@@ -78,7 +78,7 @@ describe('createStorage', () => {
 describe('decideWrite: the mode and the site rule', () => {
   it.each([
     ['ask', undefined, 'ask'],
-    ['auto', undefined, 'ask'],
+    ['auto', undefined, 'run'],
     ['ask', 'allow', 'ask'],
     ['auto', 'allow', 'ask'],
     ['ask', 'ask', 'ask'],

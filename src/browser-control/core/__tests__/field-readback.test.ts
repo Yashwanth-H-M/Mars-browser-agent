@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { ToolContext } from '../controller';
+import { upload } from '../tools/upload';
 import { fillForm } from '../tools/fill';
 import * as fields from '../tools/text';
 import * as actions from '../tools/act';
@@ -75,5 +76,80 @@ it.each(['no-op', 'unrelated', 'pre-existing', 'matched', 'fields only'])(
     expect(out.data).toMatchObject({ submitted: scenario === 'matched' });
     if (scenario !== 'matched' && scenario !== 'fields only')
       expect(out.lines?.join(' ')).toMatch(/submission unverified/i);
+  },
+);
+
+it.each(['staged', 'assigning', 'success', 'cleared', 'unreadable'])(
+  'upload through an approved chooser checks Stop and file readback (%s)',
+  async when => {
+    const signal = new AbortController();
+    const frame = { frameId: 'main', url: 'https://fixture.test/', loaderId: 'doc' };
+    const off = () => () => {};
+    const attachment = { topology: { frames: async () => [frame] }, cdp: { on: off } };
+    const actions: string[] = [];
+    const probe = {
+      resolve: async () => 'file',
+      release: async () => {
+        actions.push('release');
+      },
+      callGlobal: async () => null,
+      call: async (_f: unknown, _id: string, method: string) => {
+        actions.push(method);
+        if ((when === 'staged' && method === 'fileChunk') || (when === 'assigning' && method === 'setFiles'))
+          signal.abort();
+        if (method === 'fileList') {
+          if (when === 'unreadable') throw new Error('input replaced');
+          return when === 'cleared' ? [] : [{ name: 'test.txt', size: 1 }];
+        }
+        return '';
+      },
+    };
+    const tab = {
+      tabId: 1,
+      attachment,
+      probe,
+      pending: [],
+      secrets: new Set(),
+      actionSeq: 0,
+      fileChooser: { frameId: 'main', backendNodeId: 1 },
+    };
+    const ctx = {
+      signal: signal.signal,
+      tabId: 1,
+      tab: () => tab,
+      attach: async () => attachment,
+      session: {
+        confirmPolicy: 'sensitive',
+        handover: true,
+        hasTab: () => true,
+        checkTabSite: async () => {},
+        config: { uploadSources: ['attachments'], confirmTimeoutMs: 500 },
+      },
+      controller: {
+        audit: () => {},
+        host: {
+          tabs: { get: async () => ({ url: frame.url }), onCreated: off, onNavigationTarget: off },
+          prompt: { confirm: async () => 'approve' },
+        },
+      },
+    } as unknown as ToolContext;
+    const result = upload(ctx, {
+      attachments: [{ name: 'test.txt', mimeType: 'text/plain', base64: 'YQ==' }],
+      ...(when === 'cleared' || when === 'unreadable' ? { expect: { url: frame.url } } : {}),
+      observe: 'none',
+    });
+    if (when === 'success')
+      await expect(result).resolves.toMatchObject({
+        receipt: { fileReadback: 'met', postcondition: { status: 'met' } },
+      });
+    else if (when === 'cleared' || when === 'unreadable')
+      await expect(result).resolves.toMatchObject({
+        receipt: { dispatched: true, postcondition: { status: when === 'cleared' ? 'unmet' : 'not_checked' } },
+      });
+    else await expect(result).rejects.toMatchObject({ code: 'CANCELLED', delivered: when === 'assigning' });
+    expect(actions.filter(a => a === 'setFiles')).toHaveLength(when === 'staged' ? 0 : 1);
+    if (when === 'staged') expect(actions).toContain('discardFiles');
+    if (when === 'staged' || when === 'assigning') expect(actions).not.toContain('fileList');
+    expect(actions.at(-1)).toBe('release');
   },
 );

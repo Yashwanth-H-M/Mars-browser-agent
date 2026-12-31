@@ -52,9 +52,25 @@ export function browserState(input: HeaderInput): string {
     lines.push(`tab ${c.tabId} changed since you last saw it (now ${quote(c.url)}); earlier refs may be stale`);
   }
   const goal = input.progress;
+  if (goal?.comparison) {
+    const missing = goal.comparison.sources.filter(s => !s.price);
+    lines.push(
+      missing.length
+        ? 'Still need prices from ' +
+            missing.map(s => quote(s.name)).join(', ') +
+            '. Use read on each direct product page. Scope to the product section if needed. Match the exact variant and unconditional price. Visits and search snippets do not count. Report partial if blocked.'
+        : 'Report each store and its observed price on one line per store, with the product link. Exclude conditional offers from the comparison.',
+    );
+  }
+  if (goal?.needed?.length)
+    lines.push(
+      'Current request still needs evidence: ' +
+        goal.needed.join(', ') +
+        '. Check each requested effect. Never replay uncertain actions.',
+    );
   if (goal && (goal.acted || goal.pending || goal.correctionId)) {
     lines.push(
-      `Task: ${goal.verified} explicit checks met, ${goal.pending} unresolved, ${goal.remaining} turns left.${goal.correctionId ? ' Follow the latest user correction.' : ''}${goal.pending ? ' Inspect before acting. Never replay an uncertain write.' : ''}`,
+      `Task: ${goal.verified} explicit checks met, ${goal.pending} unresolved${goal.remaining === null ? '' : `, ${goal.remaining} turns left`}.${goal.correctionId ? ' Follow the latest user correction.' : ''}${goal.pending ? ' Inspect before acting. Never replay an uncertain write.' : ''}`,
     );
   }
   return ['<browser-state>', ...lines, '</browser-state>'].join('\n');

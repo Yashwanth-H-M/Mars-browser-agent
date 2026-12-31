@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activityLine, maskArgs } from '../activity-label';
+import { activityLine, maskArgs, taskSummary } from '../activity-label';
 import type { ToolRow } from '@src/ui/protocol';
 import { runRows } from '@src/ui/protocol';
 
@@ -59,7 +59,7 @@ describe('activity rows', () => {
         { ok: false, error: { code: 'USER_STEP', message: '' } },
       ),
     );
-    expect(line.label).toBe('Filled 3 fields and submitted');
+    expect(line.label).toBe('Form · 3 fields');
     expect(line.tags).toEqual(['USER_STEP']);
   });
 
@@ -97,4 +97,49 @@ describe('the rows of a run', () => {
     expect(runRows([done('failed'), done('skipped')]).map(r => r.status)).toEqual(['failed', 'skipped']);
     expect(runRows([done('done')])).toEqual([]);
   });
+});
+
+it('exports the action sequence, error and true idle reason without raw content', () => {
+  const result = taskSummary(
+    {
+      status: 'capped',
+      tabs: [],
+      reason: 'PRIVATE',
+      progress: {
+        version: 1,
+        goalId: null,
+        verified: 0,
+        pending: 0,
+        remaining: 30,
+        idleRemaining: 0,
+        sources: [],
+        acted: false,
+      },
+      entries: [
+        {
+          kind: 'assistant',
+          id: 'a',
+          text: 'PRIVATE',
+          at: '',
+          reasoningText: 'PRIVATE',
+          tools: [
+            { tool: 'screenshot', toolCallId: '1', args: {}, status: 'done', thumbnail: 'PRIVATE' },
+            {
+              tool: 'click',
+              toolCallId: '2',
+              args: { value: 'PRIVATE' },
+              text: 'PRIVATE',
+              status: 'failed',
+              result: { error: { code: 'CAPABILITY_DISABLED', message: 'PRIVATE' } },
+            },
+            { tool: 'PRIVATE', toolCallId: '3', args: {}, status: 'failed', result: { error: { code: 'PRIVATE' } } },
+          ],
+        },
+      ],
+    },
+    '0.12.15',
+  );
+  expect(result).toContain('Reason · no verified progress');
+  expect(result).toContain('2. click · failed · CAPABILITY_DISABLED');
+  expect(result).not.toContain('PRIVATE');
 });

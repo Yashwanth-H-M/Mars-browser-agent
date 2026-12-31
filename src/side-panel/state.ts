@@ -6,6 +6,7 @@ import type {
   DisplayEntry,
   OpenPrompt,
   PanelEvent,
+  RunDetails,
   ScopeTab,
   ToolRow,
 } from '@src/ui/protocol';
@@ -21,6 +22,7 @@ export interface PanelState {
   entries: DisplayEntry[];
   streaming: { id: string; text: string } | null;
   status: RunStatus;
+  details?: RunDetails;
   reason?: string;
   /** When the latest run began: the live elapsed time of the activity block. */
   startedAt?: string;
@@ -115,6 +117,7 @@ export function reduce(state: PanelState, event: PanelEvent | { type: 'new-draft
         status: event.status,
         reason: event.reason,
         startedAt: event.startedAt,
+        details: event.details,
         progress: event.progress,
         queueScope: event.queueScope,
         queue: event.queue,
@@ -152,6 +155,7 @@ export function reduce(state: PanelState, event: PanelEvent | { type: 'new-draft
         status: event.status,
         reason: event.reason,
         startedAt: event.startedAt ?? state.startedAt,
+        details: event.details,
         progress: event.progress,
         queueScope: event.queueScope,
       };

@@ -65,6 +65,11 @@ export interface FormFacts {
    * placeholder or label that is search vocabulary.
    */
   searchField: boolean;
+  /** An explicit search control or landmark, independent of labels and field count. */
+  explicitSearch?: boolean;
+  drawingSurface?: boolean;
+  localFeedback?: boolean;
+  slider?: boolean;
 }
 
 /** Where activating an element (or pressing Enter in it) would navigate (policy layer 2). */
@@ -130,6 +135,7 @@ export interface GuardStep extends GuardReport {
 }
 
 export interface ScrollInfo {
+  ancestors?: Array<{ id: number; top: number; left: number }>;
   top: number;
   left: number;
   height: number;
@@ -148,15 +154,36 @@ export interface PageFacts {
   layers: string[];
 }
 
+type CanvasPoint = { x: number; y: number };
 export interface ProbeApi {
+  paintSelection(el: Element, role: string, name: string): { x: number; y: number; selected: boolean } | null;
+  canvasPath(
+    el: Element,
+    stroke: CanvasPoint[],
+    phase: 'check' | 'start' | 'end',
+  ): { points: CanvasPoint[]; geometry: string; changed: boolean } | null;
   version: number;
   state(el: Element): ProbeState;
+  sliderTrack(
+    el: Element,
+    requested: number,
+  ): {
+    min: number;
+    max: number;
+    now: number;
+    step: number | 'any' | null;
+    left: number;
+    width: number;
+    y: number;
+    end: number;
+    pixelGap: boolean;
+  } | null;
   textDigest(el: Element, max?: number): string;
   nameSources(el: Element): string;
   mutations(): number;
   hitAccepts(target: Element, hit: Node): HitVerdict;
   describe(el: Node): string;
-  armGuard(target: Element, mode: 'pointer' | 'text', lifetimeMs?: number, unfocused?: boolean): void;
+  armGuard(target: Element, mode: 'pointer' | 'stroke' | 'text', lifetimeMs?: number, unfocused?: boolean): void;
   armAncestorGuard(lifetimeMs?: number): void;
   armAwayGuard(lifetimeMs?: number): void;
   armDocumentGuard(lifetimeMs?: number): void;
@@ -165,7 +192,7 @@ export interface ProbeApi {
   renewGuard(lifetimeMs?: number): boolean;
   readGuard(): GuardReport;
   disarm(): void;
-  scrollInfo(el: Element | null): ScrollInfo;
+  scrollInfo(el: Element | null, includeAncestors?: boolean): ScrollInfo;
   viewport(): { width: number; height: number };
   selectOption(el: Element, values: string[]): OptionResult;
   selectedOptions(el: Element): SelectedOption[];
@@ -176,6 +203,12 @@ export interface ProbeApi {
   blockMutations(): number;
   unwatchBlock?(): void;
   hasText(text: string): boolean;
+  hoverFeedback(el: Element): {
+    associated: boolean;
+    over: boolean;
+    visible: boolean;
+    status: 'shown' | 'hidden' | null;
+  };
   navigationTarget(el: Element, mode: 'activate' | 'enter'): NavigationTarget | null;
   focused(): Element | null;
   activeIn(root: Node): Element | null;
@@ -252,6 +285,9 @@ export function probeMain(): void {
     const p = n.parentNode;
     return p instanceof ShadowRoot ? p.host : p;
   };
+  // Opaque probe-local IDs let the caller compare offsets only on the same composed path.
+  const scrollIds = new WeakMap<Element, number>();
+  let nextScrollId = 0;
   const INTERACTIVE =
     'a[href], button, input, select, textarea, summary, [contenteditable=""], [contenteditable="true"], [tabindex]';
   /** The top-level container element of a code editor (Ace, Monaco, CodeMirror) */
@@ -551,8 +587,187 @@ export function probeMain(): void {
   const BLOCKS =
     'form, dialog, [role=dialog], [role=alertdialog], [role=menu], [role=listbox], article, section, li, tr, table, main, nav';
 
+  const strokes = new WeakMap<HTMLCanvasElement, Uint8ClampedArray[]>();
   const api = {
     version: 1,
+
+    // A stroke is confined to the visible content box of one main-document canvas.
+    // Keep sparse 2D samples in this isolated world. Only a change flag leaves it.
+    paintSelection(el: Element, role: string, name: string) {
+      if (
+        el.tagName !== 'DIV' ||
+        !el.isConnected ||
+        el.getRootNode() !== document ||
+        disabledByAncestor(el) ||
+        el.closest('form,a,label,button,[contenteditable],[role=link],[role=button],[inert]') ||
+        el.querySelector('input,textarea,a,button,iframe,[role=button],[role=link]')
+      )
+        return null;
+      const box = el.getBoundingClientRect();
+      const center = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+      if (!el.contains(center) || box.width < 4 || box.height < 4) return null;
+      let selected = false;
+      if (role === 'paint-tool' && el.matches('.tools > .tool[title]') && el.getAttribute('title') === name)
+        selected = el.classList.contains('selected');
+      else if (
+        role === 'paint-color' &&
+        el.matches('.palette > .color-button[data-color]') &&
+        name &&
+        el.getAttribute('data-color') === name
+      ) {
+        selected = el.closest('.color-box')?.querySelector('.foreground-color')?.getAttribute('data-color') === name;
+      } else return null;
+      return { x: box.left + box.width / 2, y: box.top + box.height / 2, selected };
+    },
+    canvasPath(el: Element, stroke: CanvasPoint[], phase: 'check' | 'start' | 'end') {
+      if (
+        el.tagName !== 'CANVAS' ||
+        !el.isConnected ||
+        el.getRootNode() !== document ||
+        disabledByAncestor(el) ||
+        el.closest(
+          'form,button,a,label,[contenteditable],[role=button],[role=link],[role=slider],[inert],[aria-disabled=true],[aria-readonly=true],[draggable=true]',
+        )
+      )
+        return null;
+      const pad = el as HTMLCanvasElement;
+      for (let node: Element | null = pad; node; node = node.parentElement) {
+        const style = getComputedStyle(node);
+        if (
+          style.visibility !== 'visible' ||
+          Number(style.opacity) < 0.5 ||
+          style.rotate !== 'none' ||
+          style.scale !== 'none'
+        )
+          return null;
+        if (style.transform !== 'none') {
+          const matrix = new DOMMatrixReadOnly(style.transform);
+          if (!matrix.is2D || matrix.a <= 0 || matrix.d <= 0 || matrix.b || matrix.c) return null;
+        }
+        const label = ['id', 'class', 'aria-label', 'title'].map(key => node.getAttribute(key)).join(' ');
+        if (
+          /captcha|signature|checkout|payment|verification.code|security.check|sign.here|password|quiz|exam[-_ ]/i.test(
+            label,
+          )
+        )
+          return null;
+      }
+      const box = pad.getBoundingClientRect(),
+        style = getComputedStyle(pad);
+      const sx = box.width / pad.offsetWidth,
+        sy = box.height / pad.offsetHeight;
+      const px = parseFloat(style.paddingLeft),
+        py = parseFloat(style.paddingTop);
+      const left = box.left + (pad.clientLeft + px) * sx,
+        top = box.top + (pad.clientTop + py) * sy;
+      const w = (pad.clientWidth - px - parseFloat(style.paddingRight)) * sx,
+        h = (pad.clientHeight - py - parseFloat(style.paddingBottom)) * sy;
+      if (
+        !(w >= 32 && h >= 32 && w <= 8192 && h <= 8192 && pad.width >= 4 && pad.height >= 4) ||
+        (style.objectFit && style.objectFit !== 'fill')
+      )
+        return null;
+      const points = stroke.map(({ x, y }) => ({
+        x: Math.floor(left + (x * w) / 1000),
+        y: Math.floor(top + (y * h) / 1000),
+      }));
+      let length = 0;
+      for (const [i, p] of points.entries()) {
+        const q = points[i - 1] ?? p;
+        if (p.x < left || p.x >= left + w || p.y < top || p.y >= top + h) return null;
+        const distance = Math.hypot(p.x - q.x, p.y - q.y);
+        length += distance;
+        if (length > 10000) return null;
+        const steps = Math.max(1, Math.ceil(distance / 5));
+        for (let j = 1; j <= steps; j++)
+          if (document.elementFromPoint(q.x + ((p.x - q.x) * j) / steps, q.y + ((p.y - q.y) * j) / steps) !== pad)
+            return null;
+      }
+      if (stroke.length === 1 ? !pad.matches('.canvas-area > canvas') : length < 2) return null;
+      const geometry = [left, top, w, h, pad.width, pad.height].join(',');
+      let changed = false;
+      if (phase !== 'check') {
+        const before = strokes.get(pad);
+        strokes.delete(pad);
+        const paint = pad.getContext('2d');
+        if (!paint) return null;
+        try {
+          const samples = points.map(
+            p =>
+              paint.getImageData(
+                Math.max(0, Math.floor(((p.x - left) * pad.width) / w) - 1),
+                Math.max(0, Math.floor(((p.y - top) * pad.height) / h) - 1),
+                3,
+                3,
+              ).data,
+          );
+          if (phase === 'start') {
+            strokes.set(pad, samples);
+            setTimeout(() => {
+              if (strokes.get(pad) === samples) strokes.delete(pad);
+            }, 15000);
+          } else if (before?.length === samples.length)
+            changed = samples.some((pixels, i) => pixels.some((value, k) => value !== before[i][k]));
+        } catch {
+          return null;
+        }
+      }
+      return { points, geometry, changed };
+    },
+
+    // Only a single horizontal thumb demonstrably aligned to its parent.
+    // Inspect the actual clipping and hit targets, never infer a track from nearby text.
+    sliderTrack(el: Element, requested: number) {
+      const track = el.parentElement;
+      if (
+        !track ||
+        !el.matches('div[role=slider], span[role=slider]') ||
+        !el.isConnected ||
+        el.closest('form, button, a, [contenteditable], [aria-readonly=true], [inert]') ||
+        disabledByAncestor(el) ||
+        getComputedStyle(el).direction !== 'ltr' ||
+        el.getAttribute('aria-orientation') === 'vertical' ||
+        track.querySelectorAll('[role=slider]').length !== 1 ||
+        track.querySelector('input,select,textarea,button,a,iframe,[role=button],[role=link]')
+      )
+        return null;
+      const [min, max, now] = ['min', 'max', 'now'].map(k => Number(el.getAttribute('aria-value' + k)?.trim() || NaN));
+      if (![min, max, now, requested].every(Number.isFinite) || max <= min || now < min || now > max) return null;
+      const { left, width } = track.getBoundingClientRect();
+      const box = el.getBoundingClientRect(),
+        y = box.top + box.height / 2,
+        x = box.left + box.width / 2;
+      const expected = left + ((now - min) / (max - min)) * width;
+      const roots = rootsOf(el);
+      if (
+        width < box.width * 2 ||
+        box.width < 1 ||
+        box.height < 1 ||
+        Math.abs(expected - x) > 2 ||
+        !el.contains(deepElementFromPoint(x, y, roots))
+      )
+        return null;
+      const rawStep = (el.getAttribute('step') ?? el.getAttribute('data-step'))?.trim();
+      const step = rawStep == null ? null : rawStep === 'any' ? 'any' : Number(rawStep);
+      if (typeof step === 'number' && (!Number.isFinite(step) || step <= 0)) return null;
+      // Some widgets read integer clientX. Aim at the nearest pixel only if it
+      // projects to the desired tick. Keep subpixel precision for continuous sliders.
+      const ideal = left + Math.max(0, Math.min(1, (requested - min) / (max - min))) * width;
+      const unit = step ?? ([min, max, now, requested].every(Number.isSafeInteger) ? 1 : 'any');
+      const nearest = Math.round(ideal);
+      const pixelGap =
+        unit !== 'any' &&
+        Math.round((((nearest - left) / width) * (max - min)) / unit) !== Math.round((requested - min) / unit);
+      const end =
+        unit !== 'any' && !pixelGap && nearest > left && nearest < left + width && requested > min && requested < max
+          ? nearest
+          : ideal;
+      for (let i = 1; i <= 8; i++) {
+        const hit = deepElementFromPoint(x + ((end - x) * i) / 8, y, roots);
+        if (!hit || !track.contains(hit) || hit.closest('[contenteditable], [draggable=true]')) return null;
+      }
+      return { min, max, now, step, left, width, y, end, pixelGap };
+    },
 
     state(el: Element) {
       const tag = el.tagName.toLowerCase();
@@ -582,6 +797,9 @@ export function probeMain(): void {
         value = editorVal;
       } else if (tag === 'input' || tag === 'textarea' || tag === 'select') {
         value = (el as HTMLInputElement).value;
+      } else if (el.getAttribute('role') === 'slider') {
+        const now = el.getAttribute('aria-valuenow')?.trim();
+        if (now && Number.isFinite(Number(now))) value = String(Number(now));
       } else if (contentEditable) {
         value = (el as HTMLElement).innerText;
       }
@@ -868,6 +1086,24 @@ export function probeMain(): void {
         classes,
         textEntry,
         searchField,
+        explicitSearch: type === 'search' || role === 'searchbox' || !!el.closest('[role=search], search'),
+        slider:
+          role === 'slider' && (tag === 'div' || tag === 'span') && !el.closest('form, a, button, [contenteditable]'),
+        drawingSurface:
+          (tag === 'canvas' || tag === 'div') &&
+          el.matches('.canvas-area > canvas,.tools > .tool[title],.palette > .color-button[data-color]') &&
+          !el.closest('form,a,button,dialog,[role=dialog],[contenteditable],[inert]') &&
+          !!document.querySelector('.canvas-area > canvas') &&
+          !!document.querySelector('.tools > .tool[title]') &&
+          !!document.querySelector('.palette > .color-button[data-color]'),
+        localFeedback:
+          tag === 'button' &&
+          type === 'button' &&
+          !owner &&
+          !el.closest('a, form, [role=form], dialog, [role=dialog], [contenteditable]') &&
+          !el.matches('[form],[formaction],[popovertarget],[commandfor],[onclick],[ondblclick],[oncontextmenu]') &&
+          el.parentElement?.querySelectorAll('button,a,input,select,textarea,[role=button],[role=link]').length === 1 &&
+          !!el.parentElement.querySelector(':scope > output, :scope > [role=status], :scope > .status'),
         isLink: !!el.closest('a[href], area[href]'),
         submitter: isSubmitterEl(el) && !!owner,
         field,
@@ -957,6 +1193,55 @@ export function probeMain(): void {
     /** The focused element inside a shadow root, closed ones included (the controller resolves the root). */
     activeIn(root: Node) {
       return (root as ShadowRoot).activeElement ?? null;
+    },
+
+    /** Only the target's own description or local tooltip/status can establish a reveal.
+     * Never return page strings. Text may exist in the DOM even while fully transparent. */
+    hoverFeedback(el: Element) {
+      const visible = (node: Element) => {
+        if (
+          !node.isConnected ||
+          node.closest('[hidden],[aria-hidden=true]') ||
+          !node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })
+        )
+          return false;
+        const b = node.getBoundingClientRect();
+        return b.width > 0 && b.height > 0 && b.right > 0 && b.bottom > 0 && b.left < innerWidth && b.top < innerHeight;
+      };
+      const tips = new Set<Element>();
+      const selector = '[role=tooltip],.tooltip,.tooltiptext,.tooltip-text,.tooltip-content,[data-tooltip-content]';
+      for (const id of (el.getAttribute('aria-describedby') || '').split(/\s+/).slice(0, 8)) {
+        const node = id && el.ownerDocument.getElementById(id);
+        if (node && node.matches(selector)) tips.add(node);
+      }
+      // Do not assert an association using a page-wide status, another control or an enclosing wrapper.
+      let status: 'shown' | 'hidden' | null = null;
+      let box = el.parentElement;
+      for (
+        let i = 0;
+        i < 2 && box && box !== document.body && box !== document.documentElement;
+        i++, box = box.parentElement
+      ) {
+        const controls = box.querySelectorAll('button,a[href],input,select,textarea,[role=button],[data-tooltip]');
+        if (Array.from(controls).some(other => other !== el && !other.contains(el) && !el.contains(other))) break;
+        if (!tips.size) for (const node of box.querySelectorAll(selector)) if (!node.contains(el)) tips.add(node);
+        for (const node of box.querySelectorAll('output,[role=status],.status,[aria-live]')) {
+          if (!visible(node)) continue;
+          const msg = /^(?:status\s*:\s*)?tool\s*tip\s+(visible|shown|hidden)\b/i.exec(
+            (node as HTMLElement).innerText?.trim() || '',
+          );
+          if (msg) status = msg[1].toLowerCase() === 'hidden' ? 'hidden' : 'shown';
+        }
+        if (status) break;
+      }
+      return {
+        associated:
+          tips.size > 0 || !!status || el.matches('[data-tooltip],[data-toggle=tooltip],[data-bs-toggle=tooltip]'),
+        over: el.isConnected && el.matches(':hover') && visible(el),
+        visible:
+          tips.size === 1 && Array.from(tips).some(node => visible(node) && !!(node as HTMLElement).innerText?.trim()),
+        status,
+      };
     },
 
     /** Whether the page's visible text contains `text` (whitespace collapsed). */
@@ -1113,7 +1398,7 @@ export function probeMain(): void {
      * can move focus between two keys. Keys go to the element that has focus, so only the target itself is accepted:
      * a control inside it (a button in an editor) is another element, which nothing classified.
      */
-    armGuard(target: Element, mode: 'pointer' | 'text', lifetimeMs = 4000, unfocused = false) {
+    armGuard(target: Element, mode: 'pointer' | 'stroke' | 'text', lifetimeMs = 4000, unfocused = false) {
       guard?.remove();
       const roots = rootsOf(target);
       // No descendant inherits text authority, including when the guard starts on the body.
@@ -1132,18 +1417,29 @@ export function probeMain(): void {
         note(report, e.type);
         if (report.verdict === 'cancelled') return cancel(e);
         let hit: Element | null = null;
-        if (mode === 'pointer') {
-          if (!PRESSES.includes(e.type)) return;
+        if (mode !== 'text') {
+          if (mode === 'pointer' && !PRESSES.includes(e.type)) return;
           const m = e as MouseEvent;
           hit = deepElementFromPoint(m.clientX, m.clientY, roots);
         } else {
           hit = deepActiveElement(roots);
         }
-        const accepted = mode === 'pointer' ? !!hit && api.hitAccepts(target, hit).accepted : accepts(hit);
+        const accepted =
+          mode === 'stroke'
+            ? hit === target && e.composedPath()[0] === target
+            : mode === 'pointer'
+              ? !!hit && api.hitAccepts(target, hit).accepted
+              : accepts(hit);
         if (accepted) {
           report.verdict = 'passed';
           // Keys and insertions the target took, or, for the pointer, presses (each press is checked).
-          if (mode === 'pointer' || e.type === 'keydown' || e.type === 'beforeinput') report.accepted!++;
+          if (
+            mode === 'pointer' ||
+            (mode === 'stroke' && PRESSES.includes(e.type)) ||
+            e.type === 'keydown' ||
+            e.type === 'beforeinput'
+          )
+            report.accepted!++;
           return;
         }
         // A keyup elsewhere follows a key the target accepted, whose default action moved focus (Tab, a
@@ -1157,7 +1453,11 @@ export function probeMain(): void {
         cancel(e);
       };
       install(
-        mode === 'pointer' ? POINTER_EVENTS : TEXT_EVENTS,
+        mode === 'stroke'
+          ? [...POINTER_EVENTS, 'pointermove', 'mousemove']
+          : mode === 'pointer'
+            ? POINTER_EVENTS
+            : TEXT_EVENTS,
         handler,
         lifetimeMs,
         report,
@@ -1209,7 +1509,7 @@ export function probeMain(): void {
         e.preventDefault();
         e.stopImmediatePropagation();
       };
-      install(kind === 'pointer' ? POINTER_EVENTS : TEXT_EVENTS, handler, lifetimeMs, report);
+      install(kind === 'pointer' ? [...POINTER_EVENTS, 'drop', 'dragend'] : TEXT_EVENTS, handler, lifetimeMs, report);
     },
 
     /** Between two keys of a sequence: renews the text guard and says where focus is now. */
@@ -1265,9 +1565,9 @@ export function probeMain(): void {
     },
 
     /** Scroll offsets and sizes of an element, or of the document when el is null. */
-    scrollInfo(el: Element | null) {
+    scrollInfo(el: Element | null, includeAncestors = false) {
       const e = (el ?? document.scrollingElement ?? document.documentElement) as Element;
-      return {
+      const info: ScrollInfo = {
         top: e.scrollTop,
         left: e.scrollLeft,
         height: e.scrollHeight,
@@ -1275,6 +1575,21 @@ export function probeMain(): void {
         clientHeight: e.clientHeight,
         clientWidth: e.clientWidth,
       };
+      if (includeAncestors && el) {
+        info.ancestors = [];
+        let node: Node | null = el.assignedSlot ?? composedParent(el);
+        while (node?.nodeType === 1) {
+          const parent = node as Element;
+          let id = scrollIds.get(parent);
+          if (id === undefined) {
+            id = ++nextScrollId;
+            scrollIds.set(parent, id);
+          }
+          info.ancestors.push({ id, top: parent.scrollTop, left: parent.scrollLeft });
+          node = parent.assignedSlot ?? composedParent(parent);
+        }
+      }
+      return info;
     },
 
     /** A short description of an element for messages: tag, id, classes, role and text (`shownText`). */

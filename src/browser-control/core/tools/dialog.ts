@@ -3,9 +3,12 @@
 // withheld from the page.
 import { LayerError } from '../../protocol/errors';
 import type { HandleDialogArgs } from '../../protocol/schemas';
-import type { ToolContext, ToolOutcome } from '../controller';
+import { checkCancelled, type ToolContext, type ToolOutcome } from '../controller';
 import { withPageState } from './navigate';
 import { dialogDetail } from '../text';
+import { PAY_WORDS } from '../interaction/classify';
+import { isSecretField } from '../perception/masking';
+import type { ProbeState } from '../../probe';
 import { siteOf } from '../site';
 import type { UserStepDetails } from '../../protocol/results';
 
@@ -25,36 +28,70 @@ export async function handleDialog(ctx: ToolContext, args: HandleDialogArgs): Pr
     return { lines: ['handle_dialog · the file chooser was dismissed; no file was chosen'] };
   }
   if (!dialog) throw new LayerError('INVALID_ARGUMENT', 'No JavaScript dialog is open on this tab');
-  // A page confirmation or leave-page decision can commit an unknown write. Only an alert is acknowledgement.
+  // Keep dialog identity and mode bound until dispatch. Never treat a pending prompt as an instruction.
+  let recheck: (() => Promise<boolean>) | undefined;
   if (ctx.session.handover && args.accept && dialog.type !== 'alert') {
     const tabUrl = (await ctx.controller.host.tabs.get(tab.tabId))?.url ?? '';
-    throw new LayerError(
-      'USER_STEP',
-      `The page asks for a decision in a browser dialog (${dialogDetail(dialog)}). Answering it is the user's step: nothing was sent.${dialog.hasBrowserHandler ? '' : ' Chrome cannot show this dialog to the user.'}`,
-      {
-        details: {
-          reason: 'prompt',
-          target: dialogDetail(dialog),
-          site: siteOf(tabUrl),
-          hasBrowserHandler: dialog.hasBrowserHandler,
-        } satisfies UserStepDetails,
-      },
-    );
+    const site = siteOf(tabUrl);
+    const question = { category: 'action' as const, site, tabId: tab.tabId };
+    const answer = await ctx.session.decideWrite?.(question);
+    const pay = PAY_WORDS.test(dialog.message) || /(?:[$€£₹¥]\s*\d|\d\s*(?:USD|INR|EUR|GBP)\b)/i.test(dialog.message);
+    const secret = isSecretField({} as ProbeState, dialog.message);
+    if (answer?.turbo && !pay && !secret) {
+      if (!site || answer.decision !== 'run' || answer.siteAsks)
+        throw new LayerError('URL_NOT_ALLOWED', 'Dialog blocked by site policy.');
+      recheck = async () => {
+        const current = await ctx.session.decideWrite?.(question);
+        return (
+          current?.turbo === true &&
+          current.decision === 'run' &&
+          !current.siteAsks &&
+          (await ctx.controller.host.tabs.get(tab.tabId))?.url === tabUrl
+        );
+      };
+    } else
+      throw new LayerError(
+        'USER_STEP',
+        `The page asks for a decision in a browser dialog (${dialogDetail(dialog)}). Answering it is the user's step: nothing was sent.${dialog.hasBrowserHandler ? '' : ' Chrome cannot show this dialog to the user.'}`,
+        {
+          details: {
+            reason: answer?.turbo ? (pay ? 'pay' : 'secret') : 'prompt',
+            target: dialogDetail(dialog),
+            site: siteOf(tabUrl),
+            hasBrowserHandler: dialog.hasBrowserHandler,
+          } satisfies UserStepDetails,
+        },
+      );
   }
   const attachment = await ctx.attach();
+  if (recheck && !(await recheck())) throw new LayerError('TARGET_CHANGED', 'Dialog policy changed.');
+  checkCancelled(ctx);
+  if (ctx.tabId !== tab.tabId || !ctx.session.hasTab(tab.tabId))
+    throw new LayerError('TAB_NOT_IN_SESSION', 'The dialog tab is no longer shared.');
+  if (attachment.detached || tab.attachment !== attachment || tab.dialog !== dialog)
+    throw new LayerError('TARGET_CHANGED', 'The dialog changed before input. Observe again.');
+  let finish!: () => void;
   const closed = new Promise<void>(resolve => {
-    const off = attachment.cdp.on('Page.javascriptDialogClosed', () => {
-      off();
-      resolve();
+    finish = resolve;
+  });
+  const off = attachment.cdp.on('Page.javascriptDialogClosed', finish, { sessionId: dialog.sessionId });
+  const timer = setTimeout(finish, 2000);
+  try {
+    tab.actionSeq++;
+    await attachment.cdp.send(dialog.sessionId, 'Page.handleJavaScriptDialog', {
+      accept: args.accept,
+      ...(args.promptText !== undefined ? { promptText: args.promptText } : {}),
     });
-    setTimeout(resolve, 2_000);
-  });
-  tab.actionSeq++;
-  await attachment.cdp.send(dialog.sessionId, 'Page.handleJavaScriptDialog', {
-    accept: args.accept,
-    ...(args.promptText !== undefined ? { promptText: args.promptText } : {}),
-  });
-  await closed;
+    await closed;
+  } finally {
+    clearTimeout(timer);
+    off();
+  }
+  checkCancelled(ctx, true);
+  if (tab.dialog === dialog)
+    throw new LayerError('TIMEOUT', 'The dialog response was sent but closure could not be verified.', {
+      delivered: 'unknown',
+    });
   // The release the dialog held back, if any: the page state is read after it.
   const released = tab.released;
   tab.released = null;

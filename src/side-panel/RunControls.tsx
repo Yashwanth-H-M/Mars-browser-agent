@@ -8,16 +8,18 @@ const button =
 
 export function RunBar({
   status,
+  idle,
   onContinue,
   onResume,
 }: {
   status: RunStatus;
+  idle?: boolean;
   onContinue: () => void;
   onResume: () => void;
 }) {
   if (status === 'capped') {
     return (
-      <Bar text={t('run.capped')}>
+      <Bar text={t(idle ? 'run.idle' : 'run.capped')}>
         <button type="button" className={button} onClick={onContinue}>
           {t('run.continue')}
         </button>

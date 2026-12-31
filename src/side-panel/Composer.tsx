@@ -519,7 +519,9 @@ export function Composer({
             slash && items.length ? `nb-launcher-${Math.min(selected, items.length - 1)}` : undefined
           }
           aria-label={t('composer.placeholder')}
-          placeholder={mode === 'chat' ? 'Message your model…' : active ? 'Steer this task…' : 'Describe a task…'}
+          placeholder={
+            mode === 'chat' ? 'Ask about this page or anything else…' : active ? 'Steer this task…' : 'Describe a task…'
+          }
           disabled={noModel}
           className="max-h-[min(50vh,400px)] min-h-20 w-full resize-none bg-transparent px-3.5 pb-1 pt-3 text-[14px] leading-relaxed placeholder:text-nb-muted/70 focus:outline-none disabled:cursor-not-allowed"
           onChange={e => {

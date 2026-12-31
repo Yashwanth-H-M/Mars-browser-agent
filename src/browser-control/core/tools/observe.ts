@@ -162,9 +162,7 @@ function actionableNodes(nodes: ONode[], out: ONode[] = []): ONode[] {
 }
 
 export async function find(ctx: ToolContext, args: FindArgs): Promise<ToolOutcome<FindMatch[]>> {
-  if (!args.role && !args.name && !args.text) {
-    throw new LayerError('INVALID_ARGUMENT', 'find needs at least one of role, name or text');
-  }
+  const empty = !args.role?.trim() && !args.name?.trim() && !args.text?.trim();
   const tab = ctx.tab();
   const observation = await recentObservation(ctx);
   let roots = observation.tree;
@@ -174,7 +172,7 @@ export async function find(ctx: ToolContext, args: FindArgs): Promise<ToolOutcom
     if (!node) throw new LayerError('NODE_DETACHED', `Ref ${args.within} is no longer in the page`);
     roots = node.children;
   }
-  const role = args.role?.toLowerCase();
+  const role = args.role?.trim().toLowerCase();
   const cleanQ = (s: string) =>
     cleanText(s)
       .replace(/\.{3}$|…$/, '')
@@ -212,6 +210,7 @@ export async function find(ctx: ToolContext, args: FindArgs): Promise<ToolOutcom
   const data = shown.map(n => ({ ref: n.ref!, line: renderLine(n), tabId: tab.tabId }));
   const notices =
     matches.length > limit ? [`… ${matches.length - limit} more matches; raise limit or narrow the query.`] : [];
+  if (empty) notices.unshift('Showing current controls. Narrow find with name, text or role.');
   return {
     data,
     lines: [`find · tab ${tab.tabId} · ${matches.length} match${matches.length === 1 ? '' : 'es'}`],
@@ -223,7 +222,14 @@ export async function find(ctx: ToolContext, args: FindArgs): Promise<ToolOutcom
 export async function read(
   ctx: ToolContext,
   args: ReadArgs,
-): Promise<ToolOutcome<{ content: string; offset: number; remaining: number }>> {
+): Promise<
+  ToolOutcome<{
+    content: string;
+    offset: number;
+    remaining: number;
+    readSource?: { tabId: number; url: string; title: string };
+  }>
+> {
   const tab = ctx.tab();
   const observation = await recentObservation(ctx);
   let roots = observation.tree;
@@ -239,18 +245,63 @@ export async function read(
   const offset = args.offset ?? 0;
   const { text, remaining } = sliceContent(content, offset, args.maxChars ?? 20_000);
   const notices = remaining ? [`… ${remaining} more characters; continue with offset ${offset + text.length}.`] : [];
+  // Bind the read to its own capture. A mixed-frame read cannot establish
+  // which site supplied the text. A scoped read of the main document can.
+  const main = tab.last?.loaders[0]?.[0];
+  const inMain = (node: ONode): boolean => node.frameId === main && node.children.every(inMain);
+  const url = URL.canParse(observation.url) ? new URL(observation.url) : null;
+  const readSource =
+    url?.protocol === 'https:' && main && roots.every(inMain)
+      ? { tabId: tab.tabId, url: url.origin + url.pathname, title: observation.title }
+      : undefined;
   return {
-    data: { content: text, offset, remaining },
+    data: { content: text, offset, remaining, ...(readSource ? { readSource } : {}) },
     lines: [`read · tab ${tab.tabId} · ${quote(observation.title)} · ${text.length} characters`],
     pageText: text,
     notices,
   };
 }
 
+// Screen points never become CDP targets. A viewport capture can identify a
+// single known drawing control. Any action invalidates the map.
+interface PaintBox {
+  ref: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  role: string;
+  name: string;
+  backendNodeId: number;
+}
+const paintViews = new WeakMap<
+  ToolContext['session'],
+  { tab: ReturnType<ToolContext['tab']>; seq: number; at: number; boxes: PaintBox[]; url: string; loader: string }
+>();
+export function consumePaintPoint(ctx: ToolContext, p: { x: number; y: number }) {
+  const view = paintViews.get(ctx.session);
+  paintViews.delete(ctx.session);
+  const hits = view?.boxes.filter(b => p.x >= b.x && p.y >= b.y && p.x < b.x + b.width && p.y < b.y + b.height);
+  if (
+    !view ||
+    view.tab !== ctx.tab() ||
+    view.seq !== view.tab.actionSeq ||
+    Date.now() - view.at > 30000 ||
+    hits?.length !== 1
+  )
+    throw new LayerError(
+      'CAPABILITY_DISABLED',
+      'No unique fresh drawing control here. Use snapshot {} and click by ref, or screenshot {} for the current viewport. Never guess screen points.',
+    );
+  return { box: hits[0], url: view.url, loader: view.loader };
+}
+
 export async function screenshot(ctx: ToolContext, args: ScreenshotArgs): Promise<ToolOutcome<ScreenshotData>> {
   const attachment = await ctx.attach();
   const tab = ctx.tab();
   const { cdp } = attachment;
+  paintViews.delete(ctx.session);
+  const seq = tab.actionSeq;
   const frames = await attachment.topology.frames();
   checkFrameScope(frames, ctx.session?.urlPolicy?.blocked);
   const scroll = await scrollOffset(cdp, undefined);
@@ -314,9 +365,70 @@ export async function screenshot(ctx: ToolContext, args: ScreenshotArgs): Promis
       ),
     );
   }
+  let paintText: string | undefined;
+  const main = frames.find(f => !f.parentFrameId);
+  if (
+    !args.ref &&
+    !args.fullPage &&
+    main?.loaderId &&
+    observation.entries &&
+    tab.actionSeq === seq &&
+    Number.isFinite(scale) &&
+    scale > 0
+  ) {
+    const controls = observation.entries
+      .filter(
+        e =>
+          e.frameId === main.frameId &&
+          ['paint-tool', 'paint-color', 'canvas'].includes(e.role) &&
+          observation.shown.get(e.ref)?.source === 'layout',
+      )
+      .slice(0, 80);
+    if (controls.some(e => e.role === 'canvas') && controls.some(e => e.role === 'paint-tool')) {
+      const rects = presentedBoxes(await boxesOf(ctx, controls, frames, origin), {
+        width: shot.width / scale,
+        height: shot.height / scale,
+      });
+      const boxes = rects.map(b => {
+        const e = controls.find(i => i.ref === b.ref)!;
+        return { ...b, role: e.role, name: e.name, backendNodeId: e.backendNodeId };
+      });
+      if (boxes.length && tab.actionSeq === seq) {
+        ctx.session.known.add(
+          tab.tabId,
+          shownOf(
+            observation,
+            boxes.map(b => b.ref),
+          ),
+        );
+        paintViews.set(ctx.session, { tab, seq, at: Date.now(), boxes, url: main.url, loader: main.loaderId });
+        paintText = boxes
+          .map(
+            b =>
+              '[' +
+              b.ref +
+              '] ' +
+              b.role +
+              ' ' +
+              quote(b.name, 64) +
+              ' CSS center ' +
+              Math.round(b.x + b.width / 2) +
+              ',' +
+              Math.round(b.y + b.height / 2),
+          )
+          .join('\n');
+      }
+    }
+  }
   return {
+    pageText: paintText,
     data: { mimeType: 'image/png', base64, width: shot.width, height: shot.height, scale, origin },
     lines: [
+      ...(paintText
+        ? [
+            'Drawing map: use paint-tool and paint-color refs for controls. For a stroke use drag with the same canvas ref at both ends. Only tap a unique visible CSS point from this viewport immediately after screenshot. Any action invalidates the point map. Never guess a point.',
+          ]
+        : []),
       `screenshot · tab ${tab.tabId} · ${shot.width}×${shot.height} px · scale ${scale.toFixed(2)}${args.labels ? ` · ${labelled} labels` : ''}`,
     ],
   };

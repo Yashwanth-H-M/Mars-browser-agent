@@ -59,7 +59,12 @@ export function learnFrom(model: ResolvedModel, reply: TurnResult): void {
   }
 }
 
+export interface ChatPage {
+  text: string;
+  image?: { base64: string; mimeType: string };
+}
 export interface RunOptions {
+  page?: () => Promise<ChatPage | undefined>;
   conversationId: string;
   runId: string;
   model: ResolvedModel;
@@ -81,7 +86,7 @@ export async function runChat(options: RunOptions): Promise<RunEnd> {
   emit({ type: 'agent_start', runId: options.runId });
   emit({ type: 'turn_start', turn: 1 });
   const branch = await activeBranch(conversationId);
-  // Only user and assistant text crosses the Chat boundary, including on retry after a restart.
+  // History contains conversation text only. A fresh observation is added to this request in memory.
   const messages = toModelMessages(
     branch.filter(
       e =>
@@ -92,6 +97,16 @@ export async function runChat(options: RunOptions): Promise<RunEnd> {
     ),
     { vision: false },
   );
+  const page = await options.page?.();
+  if (signal.aborted) return { status: 'stopped', usage: ZERO_USAGE, turns: 0 };
+  if (page) {
+    const last = messages.at(-1);
+    if (last?.role === 'user' && Array.isArray(last.content)) {
+      last.content.push({ type: 'text', text: page.text });
+      if (model.profile.vision && page.image)
+        last.content.push({ type: 'file', data: page.image.base64, mediaType: page.image.mimeType });
+    }
+  }
   const id = newId();
   emit({ type: 'message_start', id });
   let text = '';
@@ -109,7 +124,18 @@ export async function runChat(options: RunOptions): Promise<RunEnd> {
   const usage: Usage = result.usage ? { ...ZERO_USAGE, ...result.usage } : ZERO_USAGE;
   let end: RunEnd;
   if (result.finish === 'aborted') end = { status: 'stopped', usage, turns: 1 };
-  else if (result.error) end = { status: 'failed', outcome: 'failed', reason: result.error.message, usage, turns: 1 };
+  else if (result.error)
+    end = {
+      status: 'failed',
+      outcome: 'failed',
+      reason: result.text
+        ? 'Partial reply. The stream ended early. ' +
+          result.error.message +
+          ' Retry starts a new request from your last message.'
+        : result.error.message,
+      usage,
+      turns: 1,
+    };
   else if (result.toolCalls.length || !result.text.trim() || result.finish === 'error')
     end = {
       status: 'failed',

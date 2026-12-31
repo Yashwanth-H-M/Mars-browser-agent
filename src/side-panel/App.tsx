@@ -40,6 +40,8 @@ import { NoticeCard } from './NoticeCard';
 import { WhatsNewCard, useWhatsNew } from './WhatsNewCard';
 
 import { TabBar } from './TabBar';
+import { downloadText, TaskDownloads } from './TaskDownloads';
+import { taskStatus } from './task-log';
 import { QueueList, RunBar } from './RunControls';
 import type { MessageKey } from '@src/ui/i18n';
 import type { PanelCommand } from '@src/ui/protocol';
@@ -48,7 +50,7 @@ import { installTestHook } from './test-hook';
 import type { SavedShortcut } from '@src/store/shortcuts';
 import { useShortcuts } from '@src/ui/shortcuts';
 import { AutoNotice } from '@src/ui/auto-notice';
-import { ChevronIcon, FileIcon, HistoryIcon, NewChatIcon, PromptIcon, SettingsIcon } from '@src/ui/icons';
+import { ChevronIcon, HistoryIcon, NewChatIcon, PromptIcon, SettingsIcon } from '@src/ui/icons';
 
 import { PromptDashboard } from './PromptDashboard';
 
@@ -73,28 +75,6 @@ function showTab(tabId: number): void {
     .catch(() => undefined);
 }
 
-/** Saves text as a file from the panel, through an anchor's download. */
-function downloadText(filename: string, text: string): void {
-  const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown' }));
-  const a = Object.assign(document.createElement('a'), { href: url, download: filename });
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-/** Local summary omits raw prompts, model reasoning, page text and tool arguments. */
-function saveSummary(state: typeof INITIAL) {
-  const counts = new Map<string, number>();
-  for (const entry of state.entries) counts.set(entry.kind, (counts.get(entry.kind) ?? 0) + 1);
-  downloadText(
-    'mars-task-summary.md',
-    [
-      '# Mars task summary',
-      'Status · ' + state.status,
-      'Tabs · ' + state.tabs.length,
-      ...Array.from(counts, ([k, n]) => k + ' · ' + n),
-    ].join('\n'),
-  );
-}
 export function App() {
   const [client, setClient] = useState<PanelClient | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -329,7 +309,7 @@ function Workspace({
       setHeld(null);
       setQuotes([]);
       clearFiles();
-      setAutoNotice(false);
+      setAutoNotice(next === 'auto' && !settings.autoNoticeShown);
       setDraftMode(next);
       void settingsStorage.set(s => ({ ...s, defaultMode: next }));
       return;
@@ -458,7 +438,7 @@ function Workspace({
 
   const [site, setSite] = useState('');
   useEffect(() => {
-    if (!client || chat) return;
+    if (!client) return;
     let alive = true,
       revision = 0;
     const read = async (id: number) => {
@@ -505,11 +485,6 @@ function Workspace({
         </div>
         <h1 className="sr-only">{conversation?.title || t('panel.newChat')}</h1>
         <div className="work-actions">
-          {!empty && (
-            <IconButton label="Save task summary" onClick={() => saveSummary(state)}>
-              <FileIcon size={16} />
-            </IconButton>
-          )}
           <IconButton label={t('panel.newChat')} onClick={() => newChat(confirmNewChat)}>
             <NewChatIcon size={15} />
           </IconButton>
@@ -528,8 +503,12 @@ function Workspace({
       </header>
       <div className="scope-line">
         <span className="scope-title">
-          <span className="scope-dot" data-ready={!chat && !!site} />
-          {chat ? 'Chat · No page access' : site || 'No web page selected'}
+          <span className="scope-dot" data-ready={!!site} />
+          {chat
+            ? site
+              ? 'Read only · ' + site
+              : 'Chat · No web page'
+            : (mode === 'auto' ? 'Turbo · Auto actions · ' : '') + (site || 'No web page selected')}
         </span>
         {!chat && (
           <button
@@ -542,6 +521,7 @@ function Workspace({
           </button>
         )}
       </div>
+      {!empty && <TaskDownloads state={state} />}
       {active && (
         <div className="run-strip" role="status">
           <span className="pulse" />
@@ -594,7 +574,7 @@ function Workspace({
                   : missingKey
                     ? 'Reconnect your key'
                     : chat
-                      ? 'What’s on your mind?'
+                      ? 'Ask about this page'
                       : 'What’s the goal?'}
               </h2>
               <p>
@@ -603,7 +583,7 @@ function Workspace({
                   : missingKey
                     ? 'Session keys expire when the browser closes.'
                     : chat
-                      ? 'Chat sends text to your model. Switch to Agent in a new thread to use browser tools.'
+                      ? 'Each message shares current page text and, for vision models, a masked viewport with your model. Chat cannot act on the page.'
                       : 'Work across tabs. Steer the task or stop at any time.'}
               </p>
               {!model || missingKey ? (
@@ -685,7 +665,7 @@ function Workspace({
       />
       <PromptDashboard open={promptDashboardOpen} onOpenChange={setPromptDashboardOpen} settings={settings} />
       <div role="status" aria-live="polite" className="sr-only">
-        {t(`status.${state.status}`)}
+        {t(`status.${taskStatus(state)}`)}
       </div>
       <Cards
         prompts={state.prompts}
@@ -695,15 +675,16 @@ function Workspace({
         state.progress &&
         (active || state.status === 'interrupted' || state.status === 'capped' || state.progress.pending > 0) && (
           <div role="status" className="px-3 py-1 text-xs">
-            {t('activity.progress', {
+            {t(state.progress.remaining == null ? 'activity.unlimited' : 'activity.progress', {
               verified: state.progress.verified,
               pending: state.progress.pending,
-              remaining: state.progress.remaining,
+              remaining: state.progress.remaining ?? '',
             })}
           </div>
         )}
       <RunBar
         status={state.status}
+        idle={state.progress?.idleRemaining === 0 && state.progress.remaining !== 0}
         onContinue={() => state.conversationId && startRun({ type: 'continue', conversationId: state.conversationId })}
         onResume={() => state.conversationId && startRun({ type: 'resume', conversationId: state.conversationId })}
       />
@@ -741,8 +722,7 @@ function Workspace({
 
             {needsTurbo && mode === 'ask' && !active ? (
               <NoticeCard alert title="This shortcut uses Turbo" onClose={() => setNeedsTurbo(false)}>
-                Nothing was sent. To allow routine actions with fewer prompts, select Turbo in the mode menu and run the
-                shortcut again.
+                Nothing was sent. To allow automatic actions, select Turbo in the mode menu and run the shortcut again.
               </NoticeCard>
             ) : attachError ? (
               <p className="text-xs text-amber-700 dark:text-amber-300" role="alert">

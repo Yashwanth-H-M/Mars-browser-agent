@@ -1,13 +1,24 @@
 import 'fake-indexeddb/auto';
+import { FakeLayer } from '@src/agent/testing/fake-layer';
+import type { Session } from '@src/browser-control';
 import { expect, it, vi } from 'vitest';
 import { ScriptedModel, resolveProfile } from '@src/llm';
-import { getConversation, getRun } from '@src/store/conversations';
+import { activeBranch, getConversation, getRun } from '@src/store/conversations';
 import type { PanelConnection } from '../run-manager';
 import type { PanelCommand } from '@src/ui/protocol';
 
 vi.mock('../panel', () => ({ PANEL_PATH: 'sidepanel.html' }));
-vi.mock('../layer', () => ({ addPromptRoute: vi.fn() }));
+const view = vi.hoisted(() => ({
+  createSession: vi.fn(),
+  closeSession: vi.fn(),
+  sessions: () => [],
+  tabState: () => ({ detachedByUser: false }),
+}));
+vi.mock('../layer', () => ({ addPromptRoute: vi.fn(), controllerReady: Promise.resolve(view) }));
+const download = vi.hoisted(() => vi.fn());
+vi.mock('../downloads', () => ({ saveText: download, isNumberedCopy: () => false }));
 vi.mock('../agent-session', () => ({
+  layerPort: () => new FakeLayer(),
   createAgentSession: vi.fn(() => {
     throw Error('unexpected agent session');
   }),
@@ -17,12 +28,13 @@ vi.mock('../analytics', () => ({
   observeCommand: vi.fn(),
   noteActivity: vi.fn(),
   count: vi.fn(),
+  runStarted: vi.fn(),
   runModel: vi.fn(),
   runEnded: vi.fn(),
 }));
 vi.mock('../models', () => ({ resolveModel: vi.fn(), livePair: vi.fn(), ModelUnavailable: Error }));
 
-async function setup() {
+async function setup(vision = false) {
   vi.clearAllMocks();
   const event = { addListener: vi.fn() };
   const area = { get: async () => ({}), set: async () => {}, onChanged: event };
@@ -40,7 +52,7 @@ async function setup() {
   vi.mocked(resolveModel).mockResolvedValue({
     ref: model,
     chat: scripted.chat(),
-    profile: resolveProfile({ kind: 'openai-compatible', modelName: 'test' }),
+    profile: resolveProfile({ kind: 'openai-compatible', modelName: 'test', overrides: { vision } }),
     reasoning: 'none',
   });
   const manager = new RunManager();
@@ -60,7 +72,133 @@ async function setup() {
   return { manager, panel, send, scripted, share, createAgentSession, resolveModel };
 }
 
-it('routes panel Chat through text-only generation without binding the tab, even on a follow-up', async () => {
+it.each([true, false])(
+  'runs a Turbo save from the side panel without a card, downloads enabled=%s',
+  async enabled => {
+    const { manager, panel, send, share, createAgentSession, resolveModel } = await setup();
+    const input = { filename: 'note.txt', content: 'hello', mimeType: 'text/plain' };
+    const scripted = new ScriptedModel([
+      { toolCalls: [{ name: 'save_file', input, id: 'save' }] },
+      { toolCalls: [{ name: 'done', input: { outcome: 'success', summary: 'Finished' }, id: 'done' }] },
+    ]);
+    const model = await resolveModel({ model: send.model!, reasoning: 'none' }, false);
+    vi.mocked(resolveModel).mockResolvedValue({ ...model, chat: scripted.chat() });
+    share.mockResolvedValue({ ok: true });
+    vi.spyOn(manager.scope, 'watching').mockResolvedValue(true);
+    vi.mocked(createAgentSession).mockReturnValueOnce({
+      tabIds: () => [],
+      hooks: {},
+      hasTab: () => false,
+    } as unknown as Session);
+    Object.assign(chrome, { permissions: { contains: async () => enabled } });
+    download.mockResolvedValue({ name: input.filename, downloadId: 1, state: 'complete' });
+    const cards = vi.spyOn(manager.broker, 'open');
+    try {
+      await manager.handle(panel, { ...send, mode: 'auto', text: 'Save hello to note.txt' });
+      const id = panel.conversationId!;
+      await vi.waitFor(() => expect(manager.isRunning(id)).toBe(false), { timeout: 4000 });
+      expect(cards).not.toHaveBeenCalled();
+      expect(scripted.calls.length, JSON.stringify(await getRun(id))).toBeGreaterThan(1);
+      expect(JSON.stringify(scripted.calls[0].prompt)).toContain('Turbo is automatic');
+      expect(scripted.calls[0].tools).not.toContain('ask_user');
+      if (enabled) expect(download).toHaveBeenCalledWith(input, false);
+      else {
+        expect(download).not.toHaveBeenCalled();
+        expect(JSON.stringify(scripted.calls[1].prompt)).toContain('SAVE_FAILED');
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+  15000,
+);
+
+it.each([false, true])(
+  'reads the current panel page afresh without giving the model tools, vision=%s',
+  async vision => {
+    const { manager, panel, send, scripted, share, createAgentSession } = await setup(vision);
+    const url = 'https://example.test/report?private=value#secret';
+    const page = { id: 5, active: true, url, title: 'Sales report' };
+    const frame = { url, documentId: 'doc', documentLifecycle: 'active' };
+    Object.assign(chrome.tabs, { get: async () => page });
+    Object.assign(chrome.webNavigation, { getFrame: async () => frame });
+    let text = 'First masked excerpt';
+    const call = vi.fn(async (tool: string) => ({
+      ok: true,
+      data: tool === 'read' ? { content: text } : { mimeType: 'image/png', base64: 'iVBORw0KGgo=' },
+    }));
+    const session = {
+      shareTab: vi.fn(),
+      call,
+      wrap: (s: string) => '<<<page-content>>> ' + s + ' <<<end-page-content>>>',
+    };
+    view.createSession.mockReturnValue(session);
+    try {
+      await manager.handle(panel, send);
+      const id = panel.conversationId!;
+      await vi.waitFor(() => expect(manager.isRunning(id)).toBe(false));
+      const first = JSON.stringify(scripted.calls[0].prompt);
+      expect(first).toContain('First masked excerpt');
+      expect(first).toContain('Sales report');
+      expect(first).not.toContain('private=value');
+      expect(call.mock.calls.map(x => x[0])).toEqual(vision ? ['read', 'screenshot'] : ['read']);
+      expect(first.includes('image/png')).toBe(vision);
+      frame.documentId = 'new';
+      text = 'New document excerpt';
+      await manager.handle(panel, { ...send, conversationId: id, text: 'Again' });
+      await vi.waitFor(() => expect(manager.isRunning(id)).toBe(false));
+      const second = JSON.stringify(scripted.calls[1].prompt);
+      expect(second).toContain(text);
+      expect(second).not.toContain('First masked excerpt');
+      expect(second).toContain('One.');
+      expect(JSON.stringify(await activeBranch(id))).not.toContain('excerpt');
+      expect(scripted.calls.every(c => !c.tools.length)).toBe(true);
+      expect(share).not.toHaveBeenCalled();
+      expect(createAgentSession).not.toHaveBeenCalled();
+      expect(view.closeSession).toHaveBeenCalledTimes(2);
+      expect(session.shareTab).toHaveBeenCalledWith(5);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+  15000,
+);
+
+it.each(['blocked', 'switched', 'stale', 'restricted', 'revoked', 'failure'])(
+  'keeps page data out of Chat on %s',
+  async scenario => {
+    const { manager, panel, send, scripted } = await setup(true);
+    const url = scenario === 'restricted' ? 'chrome://settings/' : 'https://example.test/';
+    const frame = { url, documentId: 'doc', documentLifecycle: 'active' };
+    let blocked = scenario === 'blocked';
+    vi.spyOn(manager.permissions, 'blockedSites').mockImplementation(() => (blocked ? ['example.test'] : []));
+    Object.assign(chrome.tabs, { get: async () => ({ id: 5, active: scenario !== 'switched', url }) });
+    Object.assign(chrome.webNavigation, { getFrame: async () => frame });
+    const call = vi.fn(async () => {
+      if (scenario === 'stale') frame.documentId = 'swapped';
+      if (scenario === 'revoked') blocked = true;
+      if (scenario === 'failure') throw Error('capture failed');
+      return { ok: true, data: { content: 'hidden excerpt' } };
+    });
+    view.createSession.mockReturnValue({ shareTab: vi.fn(), call, wrap: (s: string) => s });
+    try {
+      await manager.handle(panel, send);
+      await vi.waitFor(() => expect(manager.isRunning(panel.conversationId!)).toBe(false));
+      expect(JSON.stringify(scripted.calls[0].prompt)).not.toContain('hidden excerpt');
+      expect(scripted.calls[0].tools).toEqual([]);
+      if (['blocked', 'switched', 'restricted'].includes(scenario)) expect(call).not.toHaveBeenCalled();
+      else {
+        expect(call).toHaveBeenCalledTimes(1);
+        expect(view.closeSession).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+  15000,
+);
+
+it('falls back to text-only Chat without binding a tab when no page is available', async () => {
   const { manager, panel, send, scripted, share, createAgentSession } = await setup();
   await manager.handle(panel, send);
   const id = panel.conversationId!;

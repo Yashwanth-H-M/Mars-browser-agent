@@ -64,6 +64,12 @@ export interface SessionConfig {
    * rule. Set by the extension from the conversation's mode and the site rules.
    */
   decideWrite?: (question: WriteQuestion) => WriteDecision | Promise<WriteDecision>;
+  /** Host-only, run-scoped. Demo gestures are single-use. Drawing requires a live document guard. */
+  claimGesture?: (
+    tabId: number,
+    url: string,
+    gesture: 'double' | 'right' | 'drawing' | number,
+  ) => Promise<(() => Promise<boolean>) | undefined>;
   /**
    * Whether a tab the session switches to or opens becomes the visible tab of its window. The host decides: the
    * extension shows it only while the user is on one of the conversation's tabs. Null is a tab about to be opened.
@@ -170,8 +176,15 @@ export interface ToolContext {
 }
 
 /** Throws CANCELLED when the call was cancelled; call between stages, never after dispatch. */
-export function checkCancelled(ctx: ToolContext): void {
-  if (ctx.signal?.aborted) throw new LayerError('CANCELLED', 'The call was cancelled before anything was dispatched.');
+export function checkCancelled(ctx: ToolContext, delivered: boolean | 'unknown' = false): void {
+  if (ctx.signal?.aborted)
+    throw new LayerError(
+      'CANCELLED',
+      delivered
+        ? 'Stopped after input may have reached the page. Inspect the result before continuing.'
+        : 'The call was cancelled before anything was dispatched.',
+      { delivered },
+    );
 }
 
 export interface CallOptions {
@@ -500,12 +513,13 @@ export class Session {
       | 'boundary'
       | 'handover'
       | 'decideWrite'
+      | 'claimGesture'
       | 'reveal'
       | 'onTabJoined'
       | 'onCursor'
     >
   >;
-  readonly hooks: Pick<SessionConfig, 'reveal' | 'onTabJoined' | 'onCursor'>;
+  readonly hooks: Pick<SessionConfig, 'reveal' | 'onTabJoined' | 'onCursor' | 'claimGesture'>;
   readonly decideWrite: SessionConfig['decideWrite'];
   /** Fixed when the session is made: a session never gains or loses its hand-over policy. */
   readonly handover: boolean;
@@ -524,7 +538,12 @@ export class Session {
   ) {
     this.handover = config.handover ?? false;
     this.decideWrite = config.decideWrite;
-    this.hooks = { reveal: config.reveal, onTabJoined: config.onTabJoined, onCursor: config.onCursor };
+    this.hooks = {
+      claimGesture: config.claimGesture,
+      reveal: config.reveal,
+      onTabJoined: config.onTabJoined,
+      onCursor: config.onCursor,
+    };
     this.capabilities = new Set(this.#allowed(config.capabilities ?? []));
     this.config = {
       observeDefault: config.observeDefault ?? 'none',
@@ -739,7 +758,13 @@ export class Session {
       const parsed = spec.args.safeParse(rawArgs ?? {});
       if (!parsed.success) {
         const issues = parsed.error.issues.map(i => `${i.path.join('.') || '(arguments)'}: ${i.message}`).join('; ');
-        throw new LayerError('INVALID_ARGUMENT', `Invalid arguments for ${tool}: ${issues}`);
+        const help =
+          tool === 'snapshot'
+            ? ' Retry snapshot with {}. Only use mode "all" or "interactive" and window "viewport", "near" or "page".'
+            : tool === 'find'
+              ? ' Retry find with {"name":"visible title"} or use snapshot {}.'
+              : '';
+        throw new LayerError('INVALID_ARGUMENT', `Invalid arguments for ${tool}: ${issues}${help}`);
       }
       args = parsed.data as Record<string, unknown>;
       tabId = this.#resolveTab(tool, args);

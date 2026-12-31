@@ -137,11 +137,13 @@ export async function upload(ctx: ToolContext, args: UploadArgs): Promise<ToolOu
   const probe = tab.probe!;
   try {
     const { evidence } = await withEvidence(ctx, input.resolved ?? null, args.expect, {}, async () => {
-      await assertDispatchScope(ctx, await ctx.attach(), input.resolved ?? { frame: input.frame });
+      const attachment = await ctx.attach();
+      await assertDispatchScope(ctx, attachment, input.resolved ?? { frame: input.frame });
+      checkCancelled(ctx);
+      if (gate.taskCheck && !(await gate.taskCheck())) throw new LayerError('TARGET_CHANGED', 'Upload policy changed.');
+      checkCancelled(ctx);
       if (args.paths) {
-        await (
-          await ctx.attach()
-        ).cdp.send(input.frame.sessionId, 'DOM.setFileInputFiles', {
+        await attachment.cdp.send(input.frame.sessionId, 'DOM.setFileInputFiles', {
           files: args.paths,
           objectId: input.objectId,
         });
@@ -167,7 +169,10 @@ export async function upload(ctx: ToolContext, args: UploadArgs): Promise<ToolOu
               );
             }
           }
-          await assertDispatchScope(ctx, await ctx.attach(), input.resolved ?? { frame: input.frame });
+          await assertDispatchScope(ctx, attachment, input.resolved ?? { frame: input.frame });
+          checkCancelled(ctx);
+          if (gate.taskCheck && !(await gate.taskCheck()))
+            throw new LayerError('TARGET_CHANGED', 'Upload policy changed during staging.');
           checkCancelled(ctx);
           await probe.call<FileInfo[]>(input.frame, input.objectId, 'setFiles', specs);
         } catch (error) {
@@ -184,15 +189,18 @@ export async function upload(ctx: ToolContext, args: UploadArgs): Promise<ToolOu
         }
       }
       tab.actionSeq++;
+      // Assignment already happened, even if Stop arrived while the command was pending.
+      if (!args.target) {
+        tab.fileChooser = null;
+        tab.pending = tab.pending.filter(m => m.kind !== 'file-chooser');
+      }
+      checkCancelled(ctx, true);
       return {};
     });
-    // The chooser is answered.
-    if (!args.target) {
-      tab.fileChooser = null;
-      tab.pending = tab.pending.filter(m => m.kind !== 'file-chooser');
-    }
+    checkCancelled(ctx, true);
     // Read back after settle: a change handler may clear or replace the files.
     const held = await probe.call<FileInfo[]>(input.frame, input.objectId, 'fileList').catch(() => null);
+    checkCancelled(ctx, true);
     const wanted = args.attachments
       ? args.attachments.map(a => ({ name: a.name, size: Math.floor((a.base64.replace(/=+$/, '').length * 3) / 4) }))
       : null;
@@ -216,7 +224,10 @@ export async function upload(ctx: ToolContext, args: UploadArgs): Promise<ToolOu
       effect: evidence.effect,
       ...(evidence.navigation ? { navigation: evidence.navigation } : {}),
       ...(evidence.downloads ? { downloads: evidence.downloads } : {}),
-      postcondition: args.expect && evidence.postcondition ? evidence.postcondition : readBack,
+      // A page match cannot prove that the chooser retained the selected files.
+      fileReadback: readBack.status,
+      postcondition:
+        readBack.status === 'met' && args.expect ? (evidence.postcondition ?? { status: 'not_checked' }) : readBack,
       ...sensitivity(gate),
     };
     return withPageState(ctx, args.observe, { receipt });

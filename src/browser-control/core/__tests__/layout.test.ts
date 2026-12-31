@@ -14,6 +14,55 @@ const observe = (capture: Capture, registry = new RefRegistry('e')) =>
   buildObservation(capture, registry, { mode: 'all', budget: 30_000 });
 
 describe('tier 2: layout snapshot', () => {
+  it('keeps the tool, palette swatch and canvas as separate refs inside focusable drawing containers', () => {
+    const capture = load('d-clickables');
+    const { documents, strings } = capture.layout![''];
+    const { nodes: n, layout } = documents[0];
+    const str = (s: string) => strings.push(s) - 1;
+    const body = n.nodeName!.findIndex(i => strings[i] === 'BODY');
+    const add = (parent: number, cls: string, attrs: string[] = [], tag = 'DIV') => {
+      const index = n.nodeName!.push(str(tag)) - 1;
+      n.nodeType![index] = 1;
+      n.parentIndex![index] = parent;
+      n.backendNodeId![index] = 10000 + index;
+      n.attributes![index] = ['class', cls, ...attrs].map(str);
+      layout.nodeIndex.push(index);
+      layout.styles.push([]);
+      layout.bounds.push([20, 40, 48, 48]);
+      return index;
+    };
+    const group = (cls: string) => add(body, cls, ['tabindex', '0']);
+    add(group('tools'), 'tool', ['title', 'Fill With Color']);
+    add(group('palette'), 'swatch color-button', ['data-color', 'rgb(0, 0, 255)']);
+    add(group('canvas-area'), 'main-canvas', [], 'CANVAS');
+    const result = observe(capture);
+    const controls = result.entries.filter(
+      e => e.backendNodeId >= 10000 && ['paint-tool', 'paint-color', 'canvas'].includes(e.role),
+    );
+    expect(controls.map(e => e.role)).toEqual(['paint-tool', 'paint-color', 'canvas']);
+    expect(controls.slice(0, 2).map(e => e.name)).toEqual(['Fill With Color', 'rgb(0, 0, 255)']);
+    for (const e of controls)
+      expect(result.shown.get(e.ref)).toMatchObject({ source: 'layout', print: { role: e.role, name: e.name } });
+  });
+  it('finds titled drawing tools and palette colors without making arbitrary divs controls', () => {
+    const node = {
+      tag: 'div',
+      attrs: { class: 'tool', title: 'Fill With Color' },
+      styles: { cursor: 'default' },
+      bounds: [5, 4, 22, 22],
+    } as unknown as LayoutNode;
+    const tools = { ...node, attrs: { class: 'tools' } };
+    expect(layoutSignal(node, tools)).toBe('paint-tool');
+    const color = { ...node, attrs: { class: 'swatch color-button', 'data-color': 'rgb(0, 0, 255)' } };
+    expect(layoutSignal(color, { ...tools, attrs: { class: 'palette' } })).toBe('paint-color');
+    expect(layoutSignal(color, tools)).not.toBe('paint-color');
+    expect(
+      layoutSignal(
+        { ...color, attrs: { ...color.attrs, 'data-color': 'bad' } },
+        { ...tools, attrs: { class: 'palette' } },
+      ),
+    ).not.toBe('paint-color');
+  });
   it('decodes documents with tags, bounds, styles and the click-listener flag', () => {
     const docs = decodeLayout(load('d-clickables'));
     const doc = [...docs.values()][0];
@@ -155,5 +204,10 @@ describe('tier 2: layout snapshot', () => {
     };
     expect(layoutSignal(tooltipNode, undefined)).toBe('tooltip');
     expect(layoutRole(tooltipNode, 'tooltip')).toBe('tooltip');
+    const slider = { ...tooltipNode, attrs: { role: 'slider', tabindex: '0', 'aria-hidden': 'true' } };
+    expect(layoutRole(slider, layoutSignal(slider, undefined)!)).toBe('slider');
+    const canvas = { ...slider, attrs: {}, tag: 'canvas', bounds: [0, 0, 320, 200] } as LayoutNode;
+    expect(layoutSignal(canvas, undefined)).toBe('canvas');
+    expect(layoutRole(canvas, 'canvas')).toBe('canvas');
   });
 });

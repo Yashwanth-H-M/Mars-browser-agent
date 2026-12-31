@@ -4,7 +4,7 @@ import { LayerError } from '../../protocol/errors';
 import type { NavigateArgs, Observe, TabsArgs } from '../../protocol/schemas';
 import type { TabsData } from '../../protocol/results';
 import type { ToolContext, ToolOutcome } from '../controller';
-import { toProtocolError } from '../controller';
+import { checkCancelled, toProtocolError } from '../controller';
 import type { CdpPort, TabAttachment } from '../ports';
 import type { PolicyEvent } from '../navigation-guard';
 import { SAFE_URL } from '../navigation-guard';
@@ -55,10 +55,11 @@ function trackReadiness(cdp: CdpPort, mainFrameId: () => string, start: number) 
 
 function policyError(events: PolicyEvent[], currentUrl: string): LayerError {
   const lines = events.map(e => e.detail);
-  if (events.some(e => e.layer === 3))
-    lines.push(`The page stayed on ${quote(currentUrl)}. Nothing was sent to the blocked address.`);
+  // Blocking a redirect or a child document does not undo the original navigation.
+  const committed = events.some(e => e.layer === 4);
+  if (!committed) lines.push(`Current page: ${quote(currentUrl)}. The original request may already have been sent.`);
   return new LayerError('URL_NOT_ALLOWED', lines.join(' '), {
-    delivered: false,
+    delivered: committed ? true : 'unknown',
     details: events,
   });
 }
@@ -70,6 +71,7 @@ async function runNavigation(
   go: () => Promise<void>,
 ): Promise<{ url: string; title: string; readiness: string }> {
   const tab = ctx.tab();
+  checkCancelled(ctx);
   tab.guard?.drain();
   const start = performance.now();
   const readiness = trackReadiness(attachment.cdp, () => attachment.topology.mainFrameId(), start);
@@ -134,28 +136,12 @@ export async function withPageState(
 }
 
 export async function navigate(ctx: ToolContext, args: NavigateArgs): Promise<ToolOutcome> {
-  let isNavAction = Boolean(args.action && ['back', 'forward', 'reload'].includes(args.action));
-  if (!args.url && !isNavAction) {
-    // Resilient fallback: extract URL if the model provided it in intent, target, or any other field
-    for (const val of Object.values(args as Record<string, unknown>)) {
-      if (typeof val === 'string') {
-        const match = val.match(/https?:\/\/[^\s"'<>]+/);
-        if (match) {
-          args.url = match[0];
-          break;
-        }
-      }
-    }
-    isNavAction = Boolean(args.action && ['back', 'forward', 'reload'].includes(args.action));
-  }
-  if (!args.url && !isNavAction) {
+  // Intent is explanatory text. Only one explicit structured destination can authorize a dispatch.
+  if ((args.url === undefined) === (args.action === undefined) || args.url?.trim() === '') {
     throw new LayerError(
       'INVALID_ARGUMENT',
-      'navigate needs a url (e.g. navigate({ url: "https://example.com" })) or action ("back", "forward", "reload")',
+      'navigate requires exactly one url or history action (back, forward, reload).',
     );
-  }
-  if (args.url && isNavAction) {
-    delete args.action;
   }
   const tab = ctx.tab();
   const allowed = ctx.controller.allowedFor(tab.tabId);
@@ -220,6 +206,7 @@ async function navigateFromRestricted(
   const tab = ctx.tab();
   const tabs = ctx.controller.host.tabs;
   if (!tabs.load) throw new LayerError('PAGE_NOT_SUPPORTED', `Tab ${tab.tabId} shows a page that cannot be controlled`);
+  checkCancelled(ctx);
   tab.actionSeq++;
   await tabs.load(tab.tabId, target, timeout);
   let attachment: TabAttachment;
@@ -258,8 +245,10 @@ export async function openTab(ctx: ToolContext, args: TabsArgs): Promise<ToolOut
     throw new LayerError('URL_NOT_ALLOWED', `${quote(url)} is not allowed. No tab was opened.`);
   }
   // In the background unless the host shows it, next to the tab the session works in.
+  const active = await ctx.session.shouldReveal(null);
+  checkCancelled(ctx);
   const tab = await ctx.controller.host.tabs.open(SAFE_URL, {
-    active: await ctx.session.shouldReveal(null),
+    active,
     openerTabId: ctx.session.activeTabId ?? undefined,
   });
   ctx.session.shareTab(tab.tabId, 'opened');

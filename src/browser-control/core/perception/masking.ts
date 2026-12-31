@@ -8,7 +8,7 @@ const SENSITIVE_AUTOCOMPLETE = /(^|\s)(cc-|one-time-code|current-password|new-pa
 // Names, ids and labels of fields that hold a secret. Code fields are matched by what kind of code they hold
 // (verification, authentication, two-factor), so a promo, zip or postal code is still printed.
 const SENSITIVE_NAME =
-  /(card.?num|cc.?num|credit.?card|cvv|cvc|csc|security.?code|one.?time|otp|totp|2fa|mfa|two.?factor|verif(?:y|ication).?code|auth(?:entication|enticator|orization)?.?code|passcode|password|passwd)/i;
+  /(पासवर्ड|ओटीपी|सत्यापन कोड|पिन कोड|密码|密碼|验证码|驗證碼|card.?num|cc.?num|credit.?card|cvv|cvc|csc|security.?code|one.?time|otp|totp|2fa|mfa|two.?factor|verif(?:y|ication).?code|auth(?:entication|enticator|orization)?.?code|passcode|password|passwd)/i;
 
 /** Digits only, 13 to 19 long, passing the Luhn check. */
 export function looksLikeCardNumber(value: string): boolean {

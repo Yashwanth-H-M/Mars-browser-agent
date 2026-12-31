@@ -92,6 +92,20 @@ describe('the restore plan', () => {
     expect(plan.results[0].text).toBe(INTERRUPTED_MUTATION);
   });
 
+  it('interrupts an old question without reopening or answering it in Turbo', () => {
+    const plan = planRestore(
+      run({
+        status: 'awaiting_user',
+        pendingPrompt: { kind: 'ask-user', request: { kind: 'input', message: 'Which account?' }, openedAt: '' },
+      }),
+      [reply(['q', 'ask_user']), intent('q', 'ask_user')],
+      true,
+    );
+    expect(plan.status).toBe('interrupted');
+    expect(plan.reopen).toBeUndefined();
+    expect(plan.results).toMatchObject([{ toolCallId: 'q', isError: true }]);
+  });
+
   it('an ask_user question opens again', () => {
     const plan = planRestore(
       run({

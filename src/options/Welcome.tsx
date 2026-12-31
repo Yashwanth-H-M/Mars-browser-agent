@@ -136,8 +136,9 @@ export function Welcome() {
               </details>
               <BrowserFeaturesCard />
               <p className="mars-note">
-                Routine searches, navigation and page controls run directly. Classified sends, uploads and deletions
-                require review. Detection can miss actions. Stay present.
+                Chat shares the current page with your model, including a masked viewport for vision models. Agent
+                reviews sensitive changes. Turbo can send, publish, grant website access, delete, upload and save
+                automatically. Take over payments, passwords and verification codes. Detection can miss risks.
               </p>
               {opened && <Notice tone="ok">{opened}</Notice>}
             </>

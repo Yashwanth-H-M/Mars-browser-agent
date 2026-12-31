@@ -121,6 +121,7 @@ export class PromptBroker {
             intent: request.intent,
             reason: request.reason,
             canRemember: request.canRemember,
+            siteAsks: request.siteAsks === true,
           },
           signal,
           { tabId: request.tabId },

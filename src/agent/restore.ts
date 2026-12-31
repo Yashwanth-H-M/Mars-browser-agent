@@ -29,7 +29,7 @@ export function takenOver(run: RunRecord): boolean {
   return (run.status as string) === 'paused';
 }
 
-export function planRestore(run: RunRecord, branch: Entry[]): RestorePlan {
+export function planRestore(run: RunRecord, branch: Entry[], turbo = false): RestorePlan {
   const prompt = run.pendingPrompt;
   const handoverCall = prompt?.kind === 'handover' ? prompt.answers?.toolCallId : undefined;
   const calls = openCalls(branch);
@@ -47,6 +47,7 @@ export function planRestore(run: RunRecord, branch: Entry[]): RestorePlan {
     if (call.toolCallId === handoverCall) continue;
     // An ask_user question waiting for the user opens again; its answer continues the same call.
     if (
+      !turbo &&
       call.toolName === 'ask_user' &&
       call.hasIntent &&
       prompt?.kind === 'ask-user' &&

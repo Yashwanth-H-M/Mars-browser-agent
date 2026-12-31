@@ -17,7 +17,7 @@ export interface AgentTool extends ToolDefinition {
   required?: boolean;
 }
 
-/** Tools of the layer the agent never gets: page script, devtools, coordinates and selectors. */
+/** No raw script or devtools. Target options are projected separately by argsJsonSchema. */
 const NOT_OFFERED = new Set(['eval', 'devtools']);
 
 const GROUPS: Record<string, AgentTool['group']> = {
@@ -98,7 +98,7 @@ export const DONE_TOOL: AgentTool = {
 };
 
 /** Every tool the agent can have, before switches and capabilities. */
-export function allTools(agentTools: AgentTool[] = []): AgentTool[] {
+export function allTools(agentTools: AgentTool[] = [], vision = true): AgentTool[] {
   const layer = TOOL_SPECS.filter(spec => spec.available && !NOT_OFFERED.has(spec.name) && GROUPS[spec.name]).map(
     spec =>
       ({
@@ -108,7 +108,7 @@ export function allTools(agentTools: AgentTool[] = []): AgentTool[] {
         required: spec.name === 'snapshot',
         description: spec.description,
         parameters: ((p: unknown) => (spec.name === 'upload' ? withAttachmentIds(p) : p))(
-          schemaWithout(argsJsonSchema(spec), [...HIDDEN['*'], ...(HIDDEN[spec.name] ?? [])]),
+          schemaWithout(argsJsonSchema(spec, { vision }), [...HIDDEN['*'], ...(HIDDEN[spec.name] ?? [])]),
         ),
       }) satisfies AgentTool,
   );
@@ -125,7 +125,7 @@ export function toolsForRun(options: {
   vision: boolean;
   agentTools?: AgentTool[];
 }): AgentTool[] {
-  return allTools(options.agentTools).filter(
+  return allTools(options.agentTools, options.vision).filter(
     t => (t.required || !options.disabled?.includes(t.name)) && (t.name !== 'screenshot' || options.vision),
   );
 }

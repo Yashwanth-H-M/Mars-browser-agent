@@ -1,13 +1,14 @@
 # Mars — Autonomous Browser Intelligence
 
-Development version 0.12.9 based on [Mars-browser-agent](https://github.com/Yashwanth-H-M/Mars-browser-agent) at acfe2390c968b6bbb6d8826b6485ac8c37502d82. The extension uses a model to plan, inspect pages, call browser tools and check outcomes. Use it only on public test pages in a separate Chrome profile without sensitive accounts. This is not a production release.
+Private development checkpoint 0.12.27 built from the private 0.12.26 snapshot based on [Mars-browser-agent](https://github.com/Yashwanth-H-M/Mars-browser-agent) at acfe2390c968b6bbb6d8826b6485ac8c37502d82. The extension uses a model to plan, inspect pages, call browser tools and check outcomes. Use it only on public test pages in a separate Chrome profile without sensitive accounts. This is not a production release.
 
 ## Start
 
-1. Build this branch with the commands below. In a separate Chrome 125+ test profile, open `chrome://extensions`, enable Developer mode and choose **Load unpacked**. Select `dist/`, the folder containing `manifest.json`. A GitHub source archive cannot be loaded directly.
+1. Extract the **WXT extension ZIP**. In Chrome 125 or newer, go to chrome://extensions, enable Developer mode and use Load unpacked on the folder containing manifest.json. The source ZIP is for development.
 2. Follow Welcome → Model. Choose a provider, enter your own API key or start a local tool-calling model. Use Find models, select your model and test tool calling. Cloud tests can use multiple API requests and incur charges. Never paste credentials into the chat. Use Settings → Providers to reconnect when the browser session ends.
 3. Review Access. Allow tab grouping, notifications or downloads only if useful. Open a public test page, open Mars from the toolbar and enter a task. Attach other tabs explicitly. Test a simple summary with source citations first.
-4. Chat sends the conversation text to the configured model without browser tools. Start a new conversation to switch between Chat and a browser task. Agent handles routine work directly. Turbo permits wider independent read batches. Both require approval for classified submissions, deletions, file saves and uploads. Unrecognized control activations also ask once per action. Answer page confirmations yourself. A website can still attach unexpected behavior to a normal link, field or search control. Take over payments, consent and sign-in. Stop with the stop button or Escape when the panel has focus. Stop cannot undo a dispatched action. If delivery is uncertain, verify the change yourself before starting another request.
+4. Chat reads the current page when you send a message. Your configured provider receives a masked excerpt and, with a vision model, a masked viewport image when available. Chat has no action tools. Switch to a fresh conversation to use browser actions.
+5. Agent remains the default and reviews sensitive changes. Select Turbo for automatic execution. Turbo can submit, send, upload, save, grant website access and delete without an approval card. It skips restricted writes on Ask sites. Blocked sites remain blocked. Chrome may still require browser permissions. Handle payments, card details, passwords and one-time codes yourself. Detection can miss risks. Stop or Escape cannot undo dispatched actions.
 
 ## Data and limits
 
@@ -32,12 +33,4 @@ corepack pnpm exec vitest run lab/__tests__ --maxWorkers=2
 corepack pnpm build
 ```
 
-Leave `WXT_AUTORUN_URL` unset. The ordinary build excludes the developer RPC and test panel. Historical design notes and fixtures describe earlier experiments.
-
-## Verification status
-
-The 0.12.9 source passed 951 offline tests. Four live-provider tests were skipped. TypeScript and the normal WXT build passed. Tests use scripted model responses and simulated browser events where indicated.
-
-An unrelated page read cannot verify a pending write. For forms, a submit click alone leaves submission unverified. A matching page condition can show a visible change. Server acceptance requires separate evidence. If an action is uncertain, inspect the page before retrying. Stop can arrive while an input is in flight.
-
-Native Chrome and Edge behavior, worker restart, live providers, keyboard and screen reader workflows, and performance against other browser agents still require validation. Use this development version for evaluation on disposable test data only.
+Load dist/ unpacked. Do not enable WXT_AUTORUN_URL. Production excludes the developer RPC and test panel. Historical design notes and fixtures in the upstream repository do not describe this build. The public 0.9.0 branch at ea5cc169 passed 852 tests with four live tests skipped. This private checkpoint includes field verification, text-only Chat, scoped follow-ups and additional checks before a click activates. If a provider requests a longer delay than the automatic retry limit, Mars stops and displays how long to wait. Check the page before resuming work. When two calls share a large, successful page read in one batch, the model can receive one full observation and a reference to it. Both original results stay in the journal. During a browser task Mars records unresolved checks alongside tool results. Resume retains those checks and the remaining turn budget. Continue after a turn limit grants another budget. If the page changes or a step remains uncertain, review the returned draft and inspect the page before continuing. Its separate evidence archive records the checks for this version. Native Chromium, actual browser worker/CDP behavior, live model inference, remaining dialog/accessibility checks, and competitive benchmarks are not verified. The current stable release and website download are unchanged.

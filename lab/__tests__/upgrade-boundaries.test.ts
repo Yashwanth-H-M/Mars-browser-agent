@@ -63,7 +63,7 @@ it('masks an echoed credential in a provider failure', async () => {
   expect(r.ok).toBe(false);
   expect(r.error).not.toContain('synthetic-test');
 });
-it('does not ask on routine unclassified controls and cannot bypass review for classified actions', async () => {
+it('applies automatic actions only in Turbo and always hands off payment', async () => {
   const permissions = new Permissions();
   for (const mode of ['auto', 'ask'] as const) {
     const ctx = {
@@ -79,12 +79,20 @@ it('does not ask on routine unclassified controls and cannot bypass review for c
     expect((await confirmGate(ctx, control)).prompted).toBe(false);
     for (const category of ['submit', 'upload', 'delete'] as const) {
       expect(permissions.decide(mode, { category, site: 'example.test', tabId: 1 })).toMatchObject({
-        decision: 'ask',
+        decision: mode === 'auto' ? 'run' : 'ask',
         canRemember: false,
       });
-      await expect(confirmGate(ctx, { ...control, category })).rejects.toMatchObject({ code: 'NEEDS_USER' });
+      if (mode === 'auto')
+        expect(await confirmGate(ctx, { ...control, category })).toMatchObject({
+          prompted: false,
+          allowedBy: 'auto',
+          confirmedByUser: false,
+        });
+      else await expect(confirmGate(ctx, { ...control, category })).rejects.toMatchObject({ code: 'NEEDS_USER' });
     }
-    for (const category of ['pay', 'grant'] as const)
+    if (mode === 'auto')
+      expect(await confirmGate(ctx, { ...control, category: 'grant' })).toMatchObject({ allowedBy: 'auto' });
+    for (const category of mode === 'auto' ? (['pay'] as const) : (['pay', 'grant'] as const))
       await expect(confirmGate(ctx, { ...control, category })).rejects.toMatchObject({ code: 'USER_STEP' });
   }
 });

@@ -221,7 +221,17 @@ export interface GoalProgress {
   version: 1;
   goalId: string | null;
   correctionId?: string;
-  remaining: number;
+  /** Minimum evidence still missing for explicit interactions. Never confers authority. */
+  drawingTab?: number;
+  /** User-named price sources. Keep only normalized intent and matched amounts across turns. */
+  comparison?: { item: string; sources: Array<{ name: string; price?: string }> };
+  needed?: Array<'double-click' | 'right-click' | 'drawing' | 'visual check'>;
+  /** null when the user has not selected a fixed limit. */
+  remaining: number | null;
+  /** Adaptive window since a verified step or newly observed task evidence. */
+  idleRemaining?: number;
+  /** Bounded fingerprints for detecting repeated observations across resumes. */
+  observationKeys?: string[];
   acted: boolean;
   verified: number;
   pending: number;
@@ -249,6 +259,13 @@ export interface RunRecord {
   pendingPrompt?: PendingPrompt;
   /** The run's model as the usage counts name it, kept so a run a restart ends still counts its model's outcome. */
   model?: RunModel;
+  /** Recorded for this run, independent of later edits to Settings. */
+  diagnostics?: {
+    mode: PermissionMode;
+    version?: string;
+    turnCap?: number | null;
+    cause?: 'guard_errors' | 'guard_no_effect' | 'context' | 'provider' | 'cut';
+  };
   startedAt: string;
   updatedAt: string;
 }

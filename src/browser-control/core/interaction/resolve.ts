@@ -24,6 +24,7 @@ export interface ResolvedTarget {
   objectId: string;
   /** For receipts and prompts: 'button "Delete" in row "INV-1042 Acme Corp Delete"'. */
   description: string;
+  verifyPaint?: () => Promise<void>;
   /** How the target was named, for the receipt. */
   via: 'ref' | 'semantic' | 'selector' | 'point';
 }
@@ -512,4 +513,5 @@ export async function assertAsShown(
 ): Promise<void> {
   await revalidate(ctx, target.frame, target.record, target.objectId, true);
   if (options.context) await checkRecordContext(ctx, target.frame, target.record, target.objectId);
+  await target.verifyPaint?.();
 }

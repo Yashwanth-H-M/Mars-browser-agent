@@ -1,8 +1,9 @@
-import { MISSION } from './mission';
+import { MISSION, TURBO_MISSION } from './mission';
 // The system prompt. Short and stable, so the prompt prefix stays cached:
 // the page header is the only part of a request that changes every turn.
 import { CUSTOM_INSTRUCTIONS_MAX } from '@src/store/types';
 export interface PromptOptions {
+  turbo?: boolean;
   /** Answer in this language; 'auto' follows the user's message. */
   responseLanguage?: string;
   /** The names of the tools the run has: only those are described. */
@@ -51,7 +52,7 @@ const ROLE = MISSION;
 /** The agent's prompt. */
 export function agentSystemPrompt(options: PromptOptions = {}): string {
   const override = options.promptOverride?.trim();
-  const sections = [ROLE, CONTRACT];
+  const sections = [options.turbo ? TURBO_MISSION : ROLE, CONTRACT];
   if (override && override !== ROLE)
     sections.push('User preferences, subordinate to the task and safety rules:\n' + override.slice(0, 6000));
   if (options.tools?.length) sections.push('Available this run: ' + options.tools.join(', ') + '.');

@@ -18,10 +18,43 @@ export interface FillData {
   failedAt?: number;
   /** True only after observing the requested page transition, never just an activation. */
   submitted: boolean;
-  submission?: 'verified' | 'awaiting-check' | 'unverified';
+  submission?: 'verified' | 'awaiting-check' | 'unverified' | 'not-dispatched';
 }
 
 export async function fillForm(ctx: ToolContext, args: FillFormArgs): Promise<ToolOutcome> {
+  // A field is not its own submit button. Only a single, independently
+  // recognized GET search can use the guarded Enter path instead.
+  const submit = args.submit;
+  if (submit && 'ref' in submit && args.fields.some(({ target }) => 'ref' in target && target.ref === submit.ref)) {
+    const field = args.fields[0];
+    if (args.fields.length !== 1 || typeof field.value !== 'string')
+      throw new LayerError('INVALID_ARGUMENT', 'Choose a distinct submit control. No fields were changed.');
+    const outcome = await set(
+      ctx,
+      {
+        target: field.target,
+        value: field.value,
+        submit: true,
+        intent: args.intent,
+        expect: args.expect,
+        observe: args.observe,
+        timeoutMs: args.timeoutMs,
+      },
+      'search-only',
+    );
+    const r = outcome.receipt;
+    const submitted =
+      !!r?.navigation && r.dispatched === true && r.postcondition?.status === 'met' && !outcome.pageError;
+    return {
+      ...outcome,
+      data: { receipts: r ? [r] : [], submitted, submission: submitted ? 'verified' : 'unverified' } satisfies FillData,
+      lines: [
+        submitted
+          ? 'Verified the search URL after Enter. Read the results before reporting them.'
+          : 'Search unverified. Inspect the page without resubmitting. Report only observed blockers.',
+      ],
+    };
+  }
   const receipts: ActionReceipt[] = [];
   const lines = (list = receipts) =>
     list.flatMap((r, i) => receiptLines(r).map((l, k) => (k ? `   ${l}` : `${i + 1}. ${l}`)));
@@ -89,14 +122,25 @@ export async function fillForm(ctx: ToolContext, args: FillFormArgs): Promise<To
       timeoutMs: args.timeoutMs,
     }).catch((error: unknown) => {
       const code = isLayerError(error) ? error.code : 'INTERNAL';
+      // Only the submit hit-test is known not to have sent input.
+      const covered = isLayerError(error) && error.code === 'OBSCURED' && error.delivered === false;
       throw new LayerError(
         code,
         `Every field was set, but the submit control failed: ${error instanceof Error ? error.message : error}`,
         {
-          delivered: true,
-          hint: `Every field is already set, so do not repeat the whole call: take a new snapshot and deal with the submit control by itself. ${hintFor(code, true)}`,
+          delivered: !covered || receipts.some(r => r.dispatched !== false),
+          hint: covered
+            ? 'Fields verified. The covered submit was not sent. Do not refill. Observe the page, then use a targeted Enter for an authorized search or navigate to another source. Verify results before reporting success.'
+            : `Every field is already set, so do not repeat the whole call: take a new snapshot and deal with the submit control by itself. ${hintFor(code, true)}`,
           details: isLayerError(error) ? error.details : undefined,
-          partial: { data: { receipts, submitted: false } satisfies FillData, lines: lines() },
+          partial: {
+            data: {
+              receipts,
+              submitted: false,
+              ...(covered ? { submission: 'not-dispatched' } : {}),
+            } satisfies FillData,
+            lines: lines(),
+          },
         },
       );
     });

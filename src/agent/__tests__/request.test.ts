@@ -66,6 +66,20 @@ async function setup(
 const lastText = (prompt: Array<{ role: string; content: unknown }>) => JSON.stringify(prompt.at(-1));
 
 describe('the system prompt', () => {
+  it('withholds the question tool in Turbo, including stale calls after a mode switch', async () => {
+    let automatic = true;
+    const { loop } = await setup([done], new FakeLayer(), { mode: () => (automatic ? 'auto' : 'ask') });
+    expect((await loop.prepareRequest()).tools.some(t => t.name === 'ask_user')).toBe(false);
+    expect(await loop.beforeToolCall({ toolName: 'ask_user', toolCallId: 'ask', input: {} })).toMatchObject({
+      isError: true,
+    });
+    const prompt = agentSystemPrompt({ turbo: true });
+    expect(prompt).toContain('Turbo is automatic');
+    expect(prompt).not.toContain('Require explicit review');
+    expect(prompt).toContain(CONTRACT);
+    automatic = false;
+    expect((await loop.prepareRequest()).tools.some(t => t.name === 'ask_user')).toBe(true);
+  });
   it('holds the contract word for word, and the user’s instructions in a marked section', () => {
     const p = agentSystemPrompt({ tools: ['snapshot', 'done'], customInstructions: 'Answer briefly.' });
     expect(p).toContain(CONTRACT);
@@ -307,4 +321,25 @@ describe('the context-limit stop', () => {
     const { loop } = await setup([{ error }], layer);
     expect(await loop.run()).toMatchObject({ status: 'failed', reason: CONTEXT_LIMIT });
   });
+});
+
+it.each([false, true])('advertises only supported target shapes throughout the request (vision %s)', vision => {
+  const { tools } = modelToolContext('', toolsForRun({ vision }));
+  const schema = (name: string) => tools.find(t => t.name === name)!.parameters;
+  const wire = JSON.stringify(tools.map(t => t.parameters));
+  expect(wire).not.toContain('"selector":');
+  expect(wire.match(/"x":/g)).toHaveLength(vision ? 2 : 1);
+  expect(JSON.stringify(schema('click')).includes('"x":')).toBe(vision);
+  expect(schema('drag')).toMatchObject({ properties: { stroke: { items: { required: ['x', 'y'] } } } });
+  expect(schema('click')).toMatchObject({
+    properties: {
+      target: {
+        anyOf: expect.arrayContaining([
+          expect.objectContaining({ properties: { ref: expect.objectContaining({ type: 'string' }) } }),
+          expect.objectContaining({ properties: expect.objectContaining({ role: expect.anything() }) }),
+        ]),
+      },
+    },
+  });
+  expect((schema('read') as { required?: string[] }).required ?? []).not.toContain('format');
 });

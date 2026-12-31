@@ -3,13 +3,14 @@
 import { LayerError } from '../../protocol/errors';
 import type { PressArgs, SetArgs, TypeArgs } from '../../protocol/schemas';
 import type { ActionReceipt, Mechanism } from '../../protocol/results';
-import type { OptionResult, ProbeState, SelectedOption } from '../../probe';
+import type { FormFacts, OptionResult, ProbeState, ProbeApi, SelectedOption } from '../../probe';
 import type { ToolContext, ToolOutcome } from '../controller';
 import { axIdentity } from '../interaction/resolve';
 import type { ResolvedTarget } from '../interaction/resolve';
 import { waitForActionable } from '../interaction/actionability';
-import { dispatchClick } from '../interaction/pointer';
+import { dispatchClick, dispatchDrag } from '../interaction/pointer';
 import type { DialogInfo } from '../interaction/pointer';
+import { sendWithheld } from '../interaction/withheld';
 import { KeyGuard, KeyPresser } from '../interaction/key-guard';
 import type { GuardedElement, KeyGuardOptions } from '../interaction/key-guard';
 import { isSensitiveState, listedOption, looksLikeCardNumber, MASK, quotedOption } from '../perception/masking';
@@ -82,6 +83,7 @@ export function readBack(wanted: string, got: string | null, masked: boolean): A
 /** Focuses a field with a trusted click; the key guard is armed after it. */
 async function focusForText(ctx: ToolContext, target: ResolvedTarget, timeoutMs?: number) {
   const { cdp } = await ctx.attach();
+  checkCancelled(ctx);
   // Try native DOM.focus first: fast, reliable, and directly focuses inputs, textareas, and code editors
   await cdp
     .send(target.frame.sessionId, 'DOM.focus', { backendNodeId: target.record.backendNodeId })
@@ -89,17 +91,11 @@ async function focusForText(ctx: ToolContext, target: ResolvedTarget, timeoutMs?
   let state = await stateOf(ctx, target).catch(() => null);
   if (state?.focused) return;
 
-  const isEditor = Boolean(
-    (await ctx
-      .tab()
-      .probe?.call<boolean>(target.frame, target.objectId, 'isEditor')
-      .catch(() => false)) ||
-    state?.tag === 'textarea' ||
-    target.record.print.role === 'textbox',
-  );
-  const actionable = await waitForActionable(ctx, target, { pointer: !isEditor, editable: true, budgetMs: timeoutMs });
+  // A fallback click needs a real hit-test even when the field is an editor.
+  const actionable = await waitForActionable(ctx, target, { pointer: true, editable: true, budgetMs: timeoutMs });
   state = await stateOf(ctx, target);
   if (!state.focused) {
+    checkCancelled(ctx);
     const click = await dispatchClick(ctx, target, actionable.point, {});
     if (click.dialog) {
       recordDialog(ctx, click.dialog);
@@ -109,6 +105,7 @@ async function focusForText(ctx: ToolContext, target: ResolvedTarget, timeoutMs?
     }
     const afterClick = await stateOf(ctx, target).catch(() => null);
     if (!afterClick?.focused) {
+      checkCancelled(ctx, true);
       await cdp
         .send(target.frame.sessionId, 'DOM.focus', { backendNodeId: target.record.backendNodeId })
         .catch(() => undefined);
@@ -137,13 +134,14 @@ async function withKeyGuard<T>(
   run: (keys: KeyPresser) => Promise<T>,
 ): Promise<T> {
   const guard = await arm();
-  const keys = new KeyPresser(ctx, guard, (await ctx.attach()).page, judgeRelease ?? undefined);
+  let keys: KeyPresser | undefined;
   try {
+    keys = new KeyPresser(ctx, guard, (await ctx.attach()).page, judgeRelease ?? undefined);
     const result = await run(keys);
     await guard.finish();
     return result;
   } catch (error) {
-    await keys.releaseAll();
+    await keys?.releaseAll();
     throw error;
   } finally {
     await guard.disarm();
@@ -169,6 +167,7 @@ interface Judged {
   description: string;
   action: string;
   gate: GateResult;
+  search?: SearchSubmission;
 }
 
 function judgedOf(target: ResolvedTarget, action: string, gate: GateResult): Judged {
@@ -243,7 +242,17 @@ async function recheck(
       judged.gate,
       next,
     );
-    await preflightNavigation(ctx, judged.frame, objectId, mode, judged.description);
+    const nav = await preflightNavigation(ctx, judged.frame, objectId, mode, judged.description);
+    if (
+      judged.search &&
+      (nav?.kind !== 'form' ||
+        nav.newTab ||
+        nav.method !== 'GET' ||
+        nav.url !== judged.search.action.href ||
+        state.name !== judged.search.name ||
+        (judged.search.explicit && !(await probe.call<FormFacts>(judged.frame, objectId, 'formFacts')).explicitSearch))
+    )
+      throw new LayerError('TARGET_CHANGED', 'Search form changed before Enter. Observe again.');
   } catch (error) {
     throw afterInput(error, delivered, what);
   } finally {
@@ -262,6 +271,7 @@ async function enterOn(
   notSent: string,
 ): Promise<{ dialog?: DialogInfo }> {
   const { cdp } = await ctx.attach();
+  checkCancelled(ctx, true);
   await cdp.send(target.frame.sessionId, 'DOM.focus', { backendNodeId: target.record.backendNodeId });
   const options: KeyGuardOptions = {
     delivered: true,
@@ -301,12 +311,69 @@ function postcondition(
   return hasExpect && builtIn?.status === 'met' ? expected : builtIn;
 }
 
+/** A search receipt proves only the observed query location. Results still have to be read. */
+interface SearchSubmission {
+  source: URL;
+  action: URL;
+  name: string;
+  explicit?: boolean;
+  tabId: number;
+}
+
+/** The form destination comes from Chrome's live target, never from a model-supplied URL. */
+async function preflightTextSubmit(
+  ctx: ToolContext,
+  target: ResolvedTarget,
+  before: ProbeState,
+  gate: GateResult,
+  eligible: boolean,
+  mode?: 'search-only',
+): Promise<SearchSubmission | undefined> {
+  const nav = await preflightNavigation(ctx, target.frame, target.objectId, 'enter', target.description);
+  if (!eligible || gate.category || gate.uncertain || target.frame.parentFrameId || !before.name) return;
+  if (nav?.kind !== 'form' || nav.method !== 'GET' || nav.newTab) return;
+  if (!URL.canParse(target.frame.url) || !URL.canParse(nav.url)) return;
+  const source = new URL(target.frame.url);
+  const action = new URL(nav.url);
+  if (!/^https?:$/.test(source.protocol) || action.origin !== source.origin || action.username || action.password)
+    return;
+  const facts = await ctx.tab().probe!.call<FormFacts>(target.frame, target.objectId, 'formFacts');
+  if (
+    !facts.textEntry ||
+    !facts.searchField ||
+    (mode && !facts.explicitSearch) ||
+    !facts.form?.search ||
+    facts.form.method !== 'get' ||
+    facts.form.action !== nav.url
+  )
+    return;
+  return { source, action, name: before.name, explicit: !!mode, tabId: ctx.tab().tabId };
+}
+
+function matchesSearch(search: SearchSubmission, url: string, value: string): boolean {
+  if (!URL.canParse(url)) return false;
+  const result = new URL(url);
+  const { source, action, name } = search;
+  const queries = result.searchParams.getAll(name);
+  return (
+    !result.username &&
+    !result.password &&
+    result.origin === action.origin &&
+    result.pathname === action.pathname &&
+    queries.length === 1 &&
+    queries[0] === value &&
+    // A fragment change or a refresh of the existing query is not new proof.
+    !(source.pathname === action.pathname && source.searchParams.getAll(name).includes(value))
+  );
+}
+
 async function setText(
   ctx: ToolContext,
   target: ResolvedTarget,
   value: string,
   args: SetArgs,
   gate: GateResult,
+  mode?: 'search-only',
 ): Promise<ToolOutcome> {
   await focusForText(ctx, target, args.timeoutMs);
   const { cdp } = await ctx.attach();
@@ -314,7 +381,14 @@ async function setText(
   const before = await stateOf(ctx, target);
   const masked = sensitive(target, before) || sensitiveRequest(value);
   if (masked) rememberSecret(ctx.tab().secrets, value);
-  if (args.submit) await preflightNavigation(ctx, target.frame, target.objectId, 'enter', target.description);
+  const search = args.submit
+    ? await preflightTextSubmit(ctx, target, before, gate, !masked && !!value.trim(), mode)
+    : undefined;
+  if (mode && !search)
+    throw new LayerError(
+      'INVALID_ARGUMENT',
+      'No verified GET search form. Observe a distinct submit button. No text was entered.',
+    );
   checkCancelled(ctx);
   const options: KeyGuardOptions = {
     delivered: true,
@@ -325,73 +399,55 @@ async function setText(
           ? 'The value was inserted; Enter was not sent.'
           : 'The value was inserted.',
   };
-  const { evidence } = await withEvidence(ctx, target, args.expect, { masked }, () =>
+  const { evidence } = await withEvidence(ctx, target, args.expect, { masked, waitForNavigation: !!search }, () =>
     withKeyGuard(
       ctx,
       () => KeyGuard.arm(ctx, guardedOf(target), options),
       null,
       async keys => {
+        checkCancelled(ctx, true);
         await probe.call(target.frame, target.objectId, 'selectContents');
         const isEditor = await ctx
           .tab()
           .probe?.call<boolean>(target.frame, target.objectId, 'isEditor')
           .catch(() => false);
-        if (isEditor) {
-          for (const mod of [2, 4]) {
-            await cdp
-              .send(undefined, 'Input.dispatchKeyEvent', {
-                type: 'rawKeyDown',
-                key: 'a',
-                code: 'KeyA',
-                windowsVirtualKeyCode: 65,
-                modifiers: mod,
-                commands: ['selectAll'],
-              })
-              .catch(() => undefined);
-            await cdp
-              .send(undefined, 'Input.dispatchKeyEvent', {
-                type: 'keyUp',
-                key: 'a',
-                code: 'KeyA',
-                windowsVirtualKeyCode: 65,
-                modifiers: mod,
-              })
-              .catch(() => undefined);
+        // Raw editor commands must obey Stop between units too. Only a blocked keyup
+        // may finish an interrupted pair, never the following edit.
+        const editKey = async (
+          key: string,
+          code: string,
+          windowsVirtualKeyCode: number,
+          command: string,
+          modifiers = 0,
+        ) => {
+          const params = { key, code, windowsVirtualKeyCode, modifiers };
+          checkCancelled(ctx, true);
+          const up = () => cdp.send(undefined, 'Input.dispatchKeyEvent', { type: 'keyUp', ...params });
+          try {
+            await cdp.send(undefined, 'Input.dispatchKeyEvent', { type: 'rawKeyDown', ...params, commands: [command] });
+          } catch {
+            await sendWithheld(ctx.tab(), 'text', up).catch(() => false);
+            throw new LayerError(
+              'INTERCEPTED',
+              'Editor input could not be confirmed. Inspect the field before retrying.',
+              { delivered: 'unknown' },
+            );
           }
-          await cdp
-            .send(undefined, 'Input.dispatchKeyEvent', {
-              type: 'rawKeyDown',
-              key: 'Backspace',
-              code: 'Backspace',
-              windowsVirtualKeyCode: 8,
-              commands: ['deleteContentBackward'],
-            })
-            .catch(() => undefined);
-          await cdp
-            .send(undefined, 'Input.dispatchKeyEvent', {
-              type: 'keyUp',
-              key: 'Backspace',
-              code: 'Backspace',
-              windowsVirtualKeyCode: 8,
-            })
-            .catch(() => undefined);
+          if (ctx.signal?.aborted) {
+            await sendWithheld(ctx.tab(), 'text', up).catch(() => false);
+            checkCancelled(ctx, true);
+          }
+          await up();
+        };
+        if (isEditor) {
+          for (const mod of [2, 4]) await editKey('a', 'KeyA', 65, 'selectAll', mod);
+          await editKey('Backspace', 'Backspace', 8, 'deleteContentBackward');
         }
+        checkCancelled(ctx, true);
         ctx.tab().actionSeq++;
         const dialog = await keys.unit(async () => {
           if (value === '') {
-            await cdp.send(undefined, 'Input.dispatchKeyEvent', {
-              type: 'rawKeyDown',
-              key: 'Delete',
-              code: 'Delete',
-              windowsVirtualKeyCode: 46,
-              commands: ['deleteForward'],
-            });
-            await cdp.send(undefined, 'Input.dispatchKeyEvent', {
-              type: 'keyUp',
-              key: 'Delete',
-              code: 'Delete',
-              windowsVirtualKeyCode: 46,
-            });
+            await editKey('Delete', 'Delete', 46, 'deleteForward');
           } else {
             await cdp.send(undefined, 'Input.insertText', { text: value });
           }
@@ -403,8 +459,19 @@ async function setText(
         requireValue(!!live?.connected && readBack(value, live.value, true)?.status === 'met');
         await recheck(
           ctx,
-          judgedOf(target, 'set', gate),
-          () => 'enter',
+          { ...judgedOf(target, 'set', gate), search },
+          state => {
+            if (search)
+              requireValue(
+                state.connected &&
+                  state.visible &&
+                  state.enabled &&
+                  state.editable &&
+                  state.value === value &&
+                  !sensitive(target, state),
+              );
+            return 'enter';
+          },
           true,
           'The value was inserted; Enter was not sent.',
         );
@@ -413,19 +480,67 @@ async function setText(
     ),
   );
   const state = await stateOf(ctx, target).catch(() => null);
+  checkCancelled(ctx, true);
   const stillMasked = masked || (state ? sensitive(target, state) : false);
+  const observed = await withPageState(ctx, args.observe, {});
+  let verified = readBack(value, state?.connected ? state.value : null, stillMasked);
+  let searchCheck: ActionReceipt['searchCheck'];
+  if (search) {
+    // Enter may replace the document, invalidating the object just read before dispatch.
+    // Require both the main-frame event and the same tab's current location. Never retry.
+    const moved = evidence.navigation;
+    const current =
+      moved && !observed.pageError
+        ? (observed.page ?? (await ctx.controller.host.tabs.get(search.tabId).catch(() => null)))
+        : null;
+    checkCancelled(ctx, true);
+    // A same-document render may remove the original input after the verified Enter.
+    // Its retained name and value must still match, as must the independently observed URL.
+    if (!moved) searchCheck = 'no-navigation';
+    else if (!current || !ctx.tab().probe) searchCheck = 'observation-unavailable';
+    else if (
+      current.tabId !== search.tabId ||
+      ctx.tab().tabId !== search.tabId ||
+      stillMasked ||
+      evidence.dialog ||
+      evidence.newTab ||
+      evidence.downloads?.length
+    )
+      searchCheck = 'scope-changed';
+    else if (
+      (state?.connected || moved.kind === 'same-document') &&
+      (state?.value !== value || state.name !== search.name)
+    )
+      searchCheck = state ? 'field-changed' : 'observation-unavailable';
+    else if (current.url !== moved.url || !matchesSearch(search, current.url, value))
+      searchCheck = 'destination-mismatch';
+    else searchCheck = 'verified';
+    verified =
+      searchCheck === 'verified'
+        ? {
+            status: 'met',
+            detail:
+              'Exact field value verified before Enter. The search URL matches the query. Read results before reporting them.',
+          }
+        : {
+            status: 'not_checked',
+            detail:
+              'Field verified before Enter but the search destination was not confirmed. Inspect results without resubmitting.',
+          };
+  }
   const receipt = receiptOf('set', target, 'insert-text', {
-    postcondition: postcondition(
-      readBack(value, state?.connected ? state.value : null, stillMasked),
-      evidence.postcondition,
-      !!args.expect,
-    ),
+    ...(searchCheck ? { searchCheck } : {}),
+    ...(search && verified?.status === 'met' ? { reachedTarget: true } : {}),
+    postcondition:
+      search && evidence.postcondition?.status === 'met'
+        ? verified
+        : postcondition(verified, evidence.postcondition, !!args.expect),
     effect: evidence.effect,
     navigation: evidence.navigation,
     newTab: evidence.newTab,
     ...(evidence.downloads ? { downloads: evidence.downloads } : {}),
   });
-  return withPageState(ctx, args.observe, { receipt });
+  return { ...observed, receipt };
 }
 
 /** Declarative and idempotent: the control already has the value, so nothing is dispatched (and nothing judged). */
@@ -619,6 +734,7 @@ async function gateOn(
   intent: string | undefined,
   needs: { pointer: boolean; editable?: boolean; budgetMs?: number },
   textInput = false,
+  sliderValue?: number,
 ): Promise<{ target: ResolvedTarget; gate: GateResult }> {
   const prepare = async (t: ResolvedTarget) => {
     await waitForActionable(ctx, t, needs);
@@ -626,7 +742,12 @@ async function gateOn(
     if (mode === 'enter') await preflightNavigation(ctx, t.frame, t.objectId, 'enter', t.description);
     return { target: t };
   };
-  const { state, gate } = await gateTarget(ctx, await prepare(target), { action, mode, intent, textInput }, prepare);
+  const { state, gate } = await gateTarget(
+    ctx,
+    await prepare(target),
+    { action, mode, intent, textInput, sliderValue },
+    prepare,
+  );
   return { target: state.target, gate };
 }
 
@@ -735,13 +856,135 @@ async function armFocusedGuard(
   }
 }
 
-export async function set(ctx: ToolContext, args: SetArgs): Promise<ToolOutcome> {
+async function setSlider(ctx: ToolContext, target: ResolvedTarget, value: string, args: SetArgs): Promise<ToolOutcome> {
+  if (
+    args.submit ||
+    !/^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(value.trim()) ||
+    !Number.isFinite(Number(value)) ||
+    sensitiveRequest(value)
+  )
+    throw new LayerError('INVALID_ARGUMENT', 'Use a numeric slider value without submission.');
+  if (target.frame.parentFrameId)
+    throw new LayerError('NOT_INTERACTABLE', 'Slider geometry is limited to the main frame.');
+  const wanted = Number(value);
+  const read = (t: ResolvedTarget) =>
+    ctx.tab().probe!.call<ReturnType<ProbeApi['sliderTrack']>>(t.frame, t.objectId, 'sliderTrack', wanted);
+  await waitForActionable(ctx, target, { pointer: true, budgetMs: args.timeoutMs });
+  const track = await read(target);
+  if (!track) throw new LayerError('NOT_INTERACTABLE', 'The horizontal slider or its path could not be verified.');
+  if (wanted < track.min || wanted > track.max)
+    throw new LayerError('INVALID_ARGUMENT', 'The requested value falls outside the slider range.');
+  if (typeof track.step === 'number') {
+    const ticks = (wanted - track.min) / track.step;
+    if (
+      !Number.isSafeInteger(Math.round(ticks)) ||
+      Math.abs(ticks - Math.round(ticks)) > 8 * Number.EPSILON * Math.max(1, Math.abs(ticks))
+    )
+      throw new LayerError(
+        'INVALID_ARGUMENT',
+        `The requested value is off the slider step of ${track.step} from ${track.min}. No input sent.`,
+      );
+  }
+  const gated = await gateOn(
+    ctx,
+    target,
+    'set slider to ' + wanted,
+    'activate',
+    args.intent,
+    {
+      pointer: true,
+      budgetMs: args.timeoutMs,
+    },
+    false,
+    wanted,
+  );
+  const thumb = gated.target;
+  return withReleased(
+    ctx,
+    target,
+    thumb,
+    async () => {
+      const check = async () => {
+        const fresh = await read(thumb);
+        if (
+          !fresh ||
+          fresh.now !== track.now ||
+          fresh.min !== track.min ||
+          fresh.max !== track.max ||
+          fresh.step !== track.step ||
+          fresh.end !== track.end ||
+          fresh.left !== track.left ||
+          fresh.width !== track.width ||
+          fresh.y !== track.y
+        )
+          throw new LayerError('TARGET_CHANGED', 'The slider changed. Observe the current range and value again.');
+        await assertJudged(
+          ctx,
+          { ...judgedOf(thumb, 'set', gated.gate), objectId: thumb.objectId, mode: 'activate' },
+          gated.gate,
+          'the slider drag',
+        );
+      };
+      const start = {
+        x: track.left + (track.width * (track.now - track.min)) / (track.max - track.min),
+        y: track.y,
+      };
+      const { outcome, evidence } = await withEvidence(ctx, thumb, args.expect, {}, async () => {
+        await check();
+        if (track.now === wanted) return { dispatched: false as const, dialog: undefined };
+        return dispatchDrag(ctx, start, { x: track.end, y: track.y }, { beforePress: check }, thumb);
+      });
+      const after = await stateOf(ctx, thumb).catch(() => null);
+      const live =
+        after?.connected &&
+        after.enabled &&
+        after.visible &&
+        after.role === 'slider' &&
+        !evidence.dialog &&
+        !evidence.navigation &&
+        !evidence.newTab &&
+        !evidence.downloads?.length
+          ? await read(thumb).catch(() => null)
+          : null;
+      checkCancelled(ctx, outcome.dispatched);
+      const actual =
+        live &&
+        live.min === track.min &&
+        live.max === track.max &&
+        live.step === track.step &&
+        after?.value === String(live.now)
+          ? after.value
+          : null;
+      const checked = readBack(String(wanted), actual, false);
+      if (checked?.status === 'unmet' && track.pixelGap)
+        checked.detail +=
+          '. Whole-pixel input may skip the requested value at this width. Do not repeat the same drag.';
+      const receipt = receiptOf('set', thumb, 'pointer', {
+        dispatched: outcome.dispatched,
+        effect: evidence.effect,
+        navigation: evidence.navigation,
+        newTab: evidence.newTab,
+        downloads: evidence.downloads,
+        postcondition: postcondition(checked, evidence.postcondition, !!args.expect),
+      });
+      return withPageState(ctx, args.observe, { receipt });
+    },
+    gated.gate,
+  );
+}
+
+export async function set(ctx: ToolContext, args: SetArgs, mode?: 'search-only'): Promise<ToolOutcome> {
   assertNoModal(ctx);
   return withTarget(ctx, args.target, async target => {
     const state = await stateOf(ctx, target);
     const role = target.record.print.role;
     const toggle =
       TOGGLE_ROLES.has(role) || state.type === 'checkbox' || state.type === 'radio' || state.checked !== null;
+    if (
+      mode &&
+      (toggle || !(state.tag === 'textarea' || (state.tag === 'input' && ['search', 'text'].includes(state.type))))
+    )
+      throw new LayerError('INVALID_ARGUMENT', 'A submit control must be distinct from the field.');
     if (toggle && state.tag !== 'select') {
       const wanted =
         typeof args.value === 'boolean'
@@ -803,6 +1046,8 @@ export async function set(ctx: ToolContext, args: SetArgs): Promise<ToolOutcome>
     if (typeof args.value !== 'string')
       throw new LayerError('INVALID_ARGUMENT', `${target.description} takes a text value`);
     const value = args.value;
+    if (state.role === 'slider' && (state.tag === 'div' || state.tag === 'span') && !sensitive(target, state))
+      return setSlider(ctx, target, value, args);
     if (state.tag === 'input' && NATIVE_VALUE_TYPES.has(state.type)) {
       // Enter in a colour field opens its picker instead of submitting: refused before the user is asked.
       if (args.submit && state.type === 'color') {
@@ -832,6 +1077,37 @@ export async function set(ctx: ToolContext, args: SetArgs): Promise<ToolOutcome>
       );
     }
     if (state.editable || state.contentEditable || state.tag === 'input' || state.tag === 'textarea') {
+      // A matching field is a read. Check the same live node without focusing or typing through a covering list.
+      if (
+        !args.submit &&
+        (!args.expect || (args.expect.value === value && Object.keys(args.expect).length === 1)) &&
+        value &&
+        (state.tag === 'textarea' || (state.tag === 'input' && ['text', 'search'].includes(state.type))) &&
+        !sensitive(target, state) &&
+        !sensitiveRequest(value) &&
+        readBack(value, state.value, false)?.status === 'met'
+      ) {
+        await waitForActionable(ctx, target, { pointer: false, editable: true, budgetMs: args.timeoutMs });
+        const current = await stateOf(ctx, target);
+        checkCancelled(ctx);
+        if (
+          !current.connected ||
+          !current.visible ||
+          !current.enabled ||
+          !current.editable ||
+          current.tag !== state.tag ||
+          current.type !== state.type ||
+          sensitive(target, current) ||
+          readBack(value, current.value, false)?.status !== 'met'
+        )
+          throw new LayerError('TARGET_CHANGED', 'The field changed while checking its value. Observe it again.');
+        return withPageState(ctx, args.observe, {
+          receipt: receiptOf('set', target, 'insert-text', {
+            dispatched: false,
+            postcondition: { status: 'met', detail: 'already has the requested value' },
+          }),
+        });
+      }
       const isEditor = Boolean(
         (await ctx
           .tab()
@@ -859,7 +1135,7 @@ export async function set(ctx: ToolContext, args: SetArgs): Promise<ToolOutcome>
         ctx,
         target,
         gated.target,
-        () => setText(ctx, gated.target, value, args, gated.gate),
+        () => setText(ctx, gated.target, value, args, gated.gate, mode),
         gated.gate,
       );
     }
@@ -1031,6 +1307,7 @@ export async function type(ctx: ToolContext, args: TypeArgs): Promise<ToolOutcom
           ? { status: 'not_checked', detail: 'value is masked' }
           : { status: 'not_checked', detail: `read back ${quote(state?.value ?? '')}` };
     }
+    checkCancelled(ctx, true);
     return withPageState(ctx, args.observe, { receipt });
   };
   return args.target ? withTarget(ctx, args.target, run) : run(null);
@@ -1075,6 +1352,7 @@ export async function press(ctx: ToolContext, args: PressArgs): Promise<ToolOutc
     if (target) {
       // The target is focused, not clicked: a click would itself activate a button.
       await waitForActionable(ctx, target, { pointer: false, budgetMs: args.timeoutMs });
+      checkCancelled(ctx);
       await focus(target);
     }
     // The chord as it will be pressed: an unknown key or modifier is refused before anything is sent.
@@ -1103,6 +1381,7 @@ export async function press(ctx: ToolContext, args: PressArgs): Promise<ToolOutc
         await ctx.tab().probe?.release(target.frame, target.objectId);
         target = gated.target;
       }
+      checkCancelled(ctx);
       await focus(target);
     } else {
       const gated = await gateFocused(ctx, `press ${args.keys}`, modeOf, args.intent, printable(args.keys));
@@ -1155,6 +1434,7 @@ export async function press(ctx: ToolContext, args: PressArgs): Promise<ToolOutc
         return {};
       }),
     );
+    checkCancelled(ctx, true);
     const receipt: ActionReceipt = {
       ...sensitivity(gate),
       action: 'press',

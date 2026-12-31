@@ -137,27 +137,25 @@ export interface ConfirmRequest {
   intent?: string;
   /** Why it was classified so. */
   reason: string;
-  /**
-   * "Always allow on this site" may be offered: under a host write policy, for every write unless the site is set to
-   * Ask; otherwise for submit only.
-   */
+  /** Permanent approval is separate from a saved Ask rule. */
   canRemember: boolean;
+  siteAsks?: boolean;
 }
 
 /** A write the gate classified, put to the host's policy. */
 export interface WriteQuestion {
-  category: 'submit' | 'delete' | 'upload';
+  category: 'submit' | 'delete' | 'upload' | 'action';
   site: string;
   tabId: number;
 }
 
-/**
- * The host's answer: run it (by the site's Allow rule or by Auto mode), or ask the user. `canRemember` is false on a
- * site set to Ask, whose card has no "Always allow".
- */
+/** An explicit Ask site is only one reason why a decision may be non-persistent. */
 export interface WriteDecision {
   decision: 'run' | 'ask';
+  /** Only the host can select Turbo. A restricted site fails without presenting a card. */
+  turbo?: boolean;
   by?: 'site-rule' | 'auto';
+  siteAsks?: boolean;
   canRemember: boolean;
 }
 

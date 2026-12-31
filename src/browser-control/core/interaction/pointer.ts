@@ -4,9 +4,10 @@
 // sent at most once; nothing here retries.
 import { LayerError } from '../../protocol/errors';
 import type { GuardReport } from '../../probe';
-import type { ToolContext } from '../controller';
+import { checkCancelled, type ToolContext } from '../controller';
 import type { CdpPort, FrameRecord, TabAttachment } from '../ports';
 import type { Point } from '../geometry';
+import { assertDragPoint, type Actionable } from './actionability';
 import { assertAsShown, assertDispatchScope } from './resolve';
 import type { ResolvedTarget } from './resolve';
 import { afterInput, assertJudged } from './gate';
@@ -297,7 +298,8 @@ export async function dispatchClick(
         );
       }
       const released = await sendRaced(cdp, { ...base, type: 'mouseReleased', clickCount }, dialog.opened);
-      if ('dialog' in released) return hold(released.dialog);
+      // The release is already in flight. A dialog opened by it must never schedule a second one.
+      if ('dialog' in released) return { dispatched, dialog: released.dialog };
     }
   } catch (error) {
     // A command that timed out cannot be cancelled: its outcome is unknown, and it is not sent again.
@@ -317,8 +319,20 @@ export async function dispatchClick(
   return { dispatched, reachedTarget: guards.own.verdict === 'passed', guard: guards.own };
 }
 
-export async function dispatchHover(ctx: ToolContext, point: Point): Promise<PointerOutcome> {
-  const { cdp } = await ctx.attach();
+/** Blocks every action while a modal is open on the tab. */
+export function assertNoModal(ctx: ToolContext): void {
+  const pending = ctx.tab().pending;
+  if (pending.length) {
+    throw new LayerError('MODAL_PENDING', `A ${pending[0].kind} is open on this tab: ${pending[0].detail}`);
+  }
+}
+
+export async function dispatchHover(ctx: ToolContext, point: Point, target: ResolvedTarget): Promise<PointerOutcome> {
+  const attachment = await ctx.attach();
+  const { cdp } = attachment;
+  checkCancelled(ctx);
+  await assertDispatchScope(ctx, attachment, target);
+  assertNoModal(ctx);
   ctx.tab().actionSeq++;
   if (ctx.tabId) {
     ctx.session.hooks.onCursor?.(ctx.tabId, {
@@ -329,6 +343,7 @@ export async function dispatchHover(ctx: ToolContext, point: Point): Promise<Poi
       label: 'Hover',
     });
   }
+  checkCancelled(ctx);
   // Move to a nearby point first, then to the target point to ensure mouseenter/mouseover events fire reliably
   await cdp.send(undefined, 'Input.dispatchMouseEvent', {
     type: 'mouseMoved',
@@ -336,7 +351,18 @@ export async function dispatchHover(ctx: ToolContext, point: Point): Promise<Poi
     y: Math.max(0, point.y - 5),
   });
   await new Promise(r => setTimeout(r, 20));
+  checkCancelled(ctx, true);
+  try {
+    assertNoModal(ctx);
+    await assertAsShown(ctx, target, { context: true });
+    await assertDispatchScope(ctx, attachment, target);
+    assertNoModal(ctx);
+  } catch (error) {
+    throw afterInput(error, true, 'The initial move was sent. The final move was withheld.');
+  }
+  checkCancelled(ctx, true);
   await cdp.send(undefined, 'Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
+  checkCancelled(ctx, true);
   return { dispatched: true };
 }
 
@@ -344,66 +370,101 @@ export async function dispatchDrag(
   ctx: ToolContext,
   fromPoint: Point,
   toPoint: Point,
-  steps = 8,
+  options:
+    | number
+    | { endpoints: [Actionable, Actionable] }
+    | { beforePress: () => Promise<void>; stroke?: { points: Point[]; check: () => Promise<void> } } = 8,
+  ...targets: ResolvedTarget[]
 ): Promise<PointerOutcome> {
-  const { cdp } = await ctx.attach();
-  ctx.tab().actionSeq++;
-  if (ctx.tabId) {
-    ctx.session.hooks.onCursor?.(ctx.tabId, {
-      id: 'mars',
-      x: fromPoint.x,
-      y: fromPoint.y,
-      action: 'click',
-      label: 'Drag',
-    });
-  }
-  // Move to source position
-  await cdp.send(undefined, 'Input.dispatchMouseEvent', {
-    type: 'mouseMoved',
-    x: fromPoint.x,
-    y: fromPoint.y,
-  });
-  // Press left mouse button
-  await cdp.send(undefined, 'Input.dispatchMouseEvent', {
-    type: 'mousePressed',
-    button: 'left',
-    buttons: 1,
-    clickCount: 1,
-    x: fromPoint.x,
-    y: fromPoint.y,
-  });
-  await new Promise(r => setTimeout(r, 20));
-  // Move along the drag path in smooth steps
-  for (let i = 1; i <= steps; i++) {
-    const x = Math.round(fromPoint.x + (toPoint.x - fromPoint.x) * (i / steps));
-    const y = Math.round(fromPoint.y + (toPoint.y - fromPoint.y) * (i / steps));
-    await cdp.send(undefined, 'Input.dispatchMouseEvent', {
+  const endpoints = typeof options !== 'number' && 'endpoints' in options ? options.endpoints : undefined;
+  const stroke = typeof options !== 'number' && 'stroke' in options ? options.stroke : undefined;
+  const steps = typeof options === 'number' ? options : stroke ? stroke.points.length - 1 : 8;
+  const attachment = await ctx.attach();
+  const { cdp } = attachment;
+  const tab = ctx.tab();
+  const move = (point: Point, pressed = false) =>
+    cdp.send(undefined, 'Input.dispatchMouseEvent', {
       type: 'mouseMoved',
+      ...point,
+      ...(pressed ? { button: 'left', buttons: 1 } : {}),
+    });
+  const release = (point: Point) =>
+    cdp.send(undefined, 'Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      button: 'left',
+      buttons: 0,
+      clickCount: 1,
+      ...point,
+    });
+  const validate = async (dropping = false) => {
+    checkCancelled(ctx);
+    for (const target of targets) await assertAsShown(ctx, target, { context: true });
+    // Preparing the destination may scroll the source. Hover can move either endpoint.
+    // Once held, the source may follow the pointer, but the drop point must still match.
+    if (endpoints) {
+      if (!dropping) await assertDragPoint(ctx, targets[0], endpoints[0]);
+      await assertDragPoint(ctx, targets[1], endpoints[1]);
+    }
+    await assertDispatchScope(ctx, attachment, ...targets);
+  };
+  await validate();
+  tab.actionSeq++;
+  if (ctx.tabId) ctx.session.hooks.onCursor?.(ctx.tabId, { id: 'mars', ...fromPoint, action: 'click', label: 'Drag' });
+  checkCancelled(ctx);
+  await move(fromPoint);
+  if (typeof options !== 'number' && 'beforePress' in options) await options.beforePress();
+  await validate();
+  checkCancelled(ctx);
+  let last = fromPoint;
+  let held = true;
+  try {
+    await cdp.send(undefined, 'Input.dispatchMouseEvent', {
+      type: 'mousePressed',
       button: 'left',
       buttons: 1,
-      x,
-      y,
+      clickCount: 1,
+      ...fromPoint,
     });
-    await new Promise(r => setTimeout(r, 16));
+    await new Promise(r => setTimeout(r, 20));
+    for (let i = 1; i <= steps; i++) {
+      checkCancelled(ctx, true);
+      await assertDispatchScope(ctx, attachment, ...targets);
+      checkCancelled(ctx, true);
+      if (stroke) await stroke.check();
+      checkCancelled(ctx, true);
+      last = stroke?.points[i] ?? {
+        x: i === steps ? toPoint.x : Math.round(fromPoint.x + ((toPoint.x - fromPoint.x) * i) / steps),
+        y: Math.round(fromPoint.y + ((toPoint.y - fromPoint.y) * i) / steps),
+      };
+      await move(last, true);
+      await new Promise(r => setTimeout(r, 16));
+    }
+    await validate(true);
+    if (stroke) await stroke.check();
+    checkCancelled(ctx, true);
+    // A failed response cannot tell us if the release took effect. Do not send it twice.
+    held = false;
+    await release(toPoint);
+    checkCancelled(ctx, true);
+  } catch (error) {
+    let cleaned = false;
+    if (held && tab.attachment === attachment) {
+      cleaned = await sendWithheld(tab, 'pointer', async () => {
+        await cdp.send(undefined, 'Input.cancelDragging', {}, 500).catch(() => undefined);
+        if (tab.attachment !== attachment || attachment.detached) throw new Error('Detached during drag cleanup');
+        await release(last);
+      }).catch(() => false);
+    }
+    const code = ctx.signal?.aborted ? 'CANCELLED' : error instanceof LayerError ? error.code : 'INTERNAL';
+    throw new LayerError(
+      code,
+      'Drag interrupted. ' +
+        (cleaned ? 'A guarded release was sent.' : 'Release could not be confirmed.') +
+        ' Inspect the page before retrying.',
+      { delivered: 'unknown' },
+    );
   }
-  // Release mouse button at destination
-  await cdp.send(undefined, 'Input.dispatchMouseEvent', {
-    type: 'mouseReleased',
-    button: 'left',
-    buttons: 0,
-    clickCount: 1,
-    x: toPoint.x,
-    y: toPoint.y,
-  });
-  if (ctx.tabId) {
-    ctx.session.hooks.onCursor?.(ctx.tabId, {
-      id: 'mars',
-      x: toPoint.x,
-      y: toPoint.y,
-      action: 'click',
-      label: 'Drop',
-    });
-  }
+  if (ctx.tabId) ctx.session.hooks.onCursor?.(ctx.tabId, { id: 'mars', ...toPoint, action: 'click', label: 'Drop' });
   return { dispatched: true };
 }
 
@@ -412,8 +473,9 @@ export async function dispatchWheel(
   point: Point,
   deltaX: number,
   deltaY: number,
+  attachment: TabAttachment,
 ): Promise<PointerOutcome> {
-  const { cdp } = await ctx.attach();
+  const { cdp } = attachment;
   ctx.tab().actionSeq++;
   if (ctx.tabId) {
     ctx.session.hooks.onCursor?.(ctx.tabId, {
@@ -424,7 +486,10 @@ export async function dispatchWheel(
       label: 'Scrolling',
     });
   }
+  assertNoModal(ctx);
+  checkCancelled(ctx);
   await cdp.send(undefined, 'Input.dispatchMouseEvent', { type: 'mouseWheel', x: point.x, y: point.y, deltaX, deltaY });
+  checkCancelled(ctx, true);
   return { dispatched: true };
 }
 

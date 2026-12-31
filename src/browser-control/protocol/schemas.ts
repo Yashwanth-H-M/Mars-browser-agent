@@ -23,10 +23,14 @@ export const SemanticTargetSchema = z
     message: 'Semantic target must specify at least one of role, name, text, or label',
   });
 export const SelectorTargetSchema = z.strictObject({
-  selector: z.string().min(1).describe('CSS selector (capability "selector")'),
+  selector: z.string().min(1).describe('Unavailable in Agent and Turbo. Use a ref from snapshot or find instead.'),
 });
 export const PointTargetSchema = z.strictObject({
-  x: z.number().describe('CSS pixels of the last screenshot (capability "vision")'),
+  x: z
+    .number()
+    .describe(
+      'Viewport CSS pixels, click only on an observed drawing control in the latest viewport screenshot. Prefer ref.',
+    ),
   y: z.number(),
 });
 export const TargetSchema = z
@@ -119,6 +123,14 @@ export const DragArgsSchema = z.preprocess(
     ...actionCommon,
     from: TargetSchema.describe('The element to drag'),
     to: TargetSchema.describe('The element to drop onto'),
+    stroke: z
+      .array(z.strictObject({ x: z.number().int().min(1).max(999), y: z.number().int().min(1).max(999) }))
+      .min(2)
+      .max(24)
+      .optional()
+      .describe(
+        'One drawing stroke only. Same observed canvas ref for from and to. Vertices in thousandths of its width/height, 1–999 from top left.',
+      ),
   }),
 );
 
@@ -146,7 +158,9 @@ export const FillFormArgsSchema = z.strictObject({
   fields: z
     .array(z.strictObject({ target: TargetSchema, value: z.union([z.string(), z.boolean(), z.array(z.string())]) }))
     .min(1),
-  submit: TargetSchema.optional().describe('Activate this element after every field is set'),
+  submit: TargetSchema.optional().describe(
+    'A distinct submit button. For a single search field use set with submit:true.',
+  ),
 });
 
 export const TypeArgsSchema = z.preprocess(

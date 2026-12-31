@@ -8,6 +8,7 @@ import type {
   ModelRef,
   PermissionMode,
   QueuedMessage,
+  RunRecord,
   RunStatus,
   Usage,
 } from '@src/store/types';
@@ -81,7 +82,10 @@ export type PanelCommand =
   | { type: 'voice-used' };
 
 /** A tool row of the activity block. */
+export type RunDetails = Pick<RunRecord, 'diagnostics' | 'outcome' | 'model'> & { runId?: string; endedAt?: string };
+
 export interface ToolRow {
+  finishedAt?: string;
   toolCallId: string;
   tool: string;
   args: unknown;
@@ -199,6 +203,7 @@ export type PanelEventBody =
   | {
       type: 'run_status';
       status: RunStatus;
+      details?: RunDetails;
       reason?: string;
       startedAt?: string;
       queueScope?: string;
@@ -215,6 +220,7 @@ export type PanelEventBody =
       conversation: Conversation | null;
       entries: DisplayEntry[];
       status: RunStatus;
+      details?: RunDetails;
       reason?: string;
       /** When the latest run began. */
       startedAt?: string;

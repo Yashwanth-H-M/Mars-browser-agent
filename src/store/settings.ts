@@ -17,6 +17,7 @@ export interface Settings {
   /** The effort for new conversations on a model that reasons; the latest choice in a picker. */
   reasoning: ReasoningEffort;
   turnCap: number;
+  adaptiveTurns?: boolean;
   /** Custom instructions; at most CUSTOM_INSTRUCTIONS_MAX characters reach the prompt. */
   customInstructions: string;
   theme: Theme;
@@ -66,6 +67,7 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultModel: null,
   reasoning: 'none',
   turnCap: 8,
+  adaptiveTurns: true,
   customInstructions: '',
   theme: 'system',
   uiLanguage: 'auto',
@@ -88,6 +90,9 @@ export function mergeSettings(stored: unknown): Settings {
     ...DEFAULT_SETTINGS,
     ...(stored && typeof stored === 'object' ? (stored as Partial<Settings>) : {}),
   };
+  // Old installs persisted the default 8 as well as user choices. Either is a hard limit.
+  if (stored && typeof stored === 'object' && 'turnCap' in stored)
+    merged.adaptiveTurns = 'adaptiveTurns' in stored && stored.adaptiveTurns === true;
   if (!merged.customPrompts || !Array.isArray(merged.customPrompts) || merged.customPrompts.length === 0) {
     merged.customPrompts = DEFAULT_PROMPT_PRESETS;
   } else {
@@ -109,6 +114,12 @@ export function mergeSettings(stored: unknown): Settings {
     merged.activePromptId = 'default';
   }
   return merged;
+}
+
+// Keep the legacy preference field. Adaptive mode has a progress guard but no fixed ceiling.
+export function turnBudget(settings: Settings, _mode: PermissionMode): number | null {
+  if (settings.adaptiveTurns === true) return null;
+  return Number.isInteger(settings.turnCap) && settings.turnCap > 0 ? Math.min(500, settings.turnCap) : 8;
 }
 
 export const settingsStorage = createStorage<Settings>('nb.settings', DEFAULT_SETTINGS, {
@@ -300,7 +311,7 @@ export interface SiteRuleEntry {
 
 export const siteRulesStorage = createStorage<Record<string, SiteRuleEntry>>('nb.siteRules', {}, { liveUpdate: true });
 
-// Classifiers only ask about consequential writes. Legacy site approvals never waive review.
-export function decideWrite(_mode: PermissionMode, _rule: 'allow' | 'ask' | undefined): 'ask' {
-  return 'ask';
+// Legacy Allow entries are shown as Ask. They must not silently acquire new privileges.
+export function decideWrite(mode: PermissionMode, rule: SiteRule | undefined): 'run' | 'ask' {
+  return mode === 'auto' && rule === undefined ? 'run' : 'ask';
 }
