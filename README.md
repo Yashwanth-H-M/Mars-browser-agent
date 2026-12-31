@@ -62,6 +62,7 @@ Chat can send the page title, address without query or fragment, and a masked te
 
 ## Project guides
 
+- [Development roadmap](ROADMAP.md) lists the proposed milestones from v0.12.27 to v0.13.0.
 - [Changes and verification](README_IMPROVEMENTS.md) covers what was tested and what is pending.
 - [Architecture](BLUEPRINT.md) traces a request from the panel to the browser and model.
 - [Performance](PERFORMANCE_OPTIMIZATIONS.md) explains batching, context limits and measurement.
