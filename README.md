@@ -3,8 +3,8 @@
   <h1>Mars</h1>
   <p><strong>Autonomous Browser Intelligence</strong></p>
   <p>Turn a natural-language goal into a browser workflow. Ask about the page, guide an agent, or let Mars work through routine tasks in your own browser.</p>
-  <p><a href="https://github.com/Yashwanth-H-M/Mars-browser-agent/raw/main/releases/Mars-0.12.27-WXT.zip"><strong>⬇ Download Mars v0.12.27 — Extension ZIP</strong></a></p>
-  <p><a href="#quick-start">Quick start</a> · <a href="https://github.com/Yashwanth-H-M/Mars-browser-agent/releases">Releases</a> · <a href="SECURITY.md">Security</a> · <a href="PRIVACY.md">Privacy</a> · <a href="LICENSE">Apache-2.0</a></p>
+  <p><a href="https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/download/v0.12.27/Mars-0.12.27-WXT.zip"><strong>⬇ Download Mars v0.12.27 — Extension ZIP</strong></a></p>
+  <p><a href="#quick-start">Quick start</a> · <a href="https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/tag/v0.12.27">Release notes</a> · <a href="SECURITY.md">Security</a> · <a href="PRIVACY.md">Privacy</a> · <a href="LICENSE">Apache-2.0</a></p>
   <p><strong>v0.12.27 · Preview build · Chrome 125+ · Bring your own model</strong></p>
 </div>
 
@@ -34,7 +34,7 @@ Agent is the initial default. Turbo can send, publish, delete, grant website acc
 
 ## Quick start
 
-1. **[Download the extension ZIP](https://github.com/Yashwanth-H-M/Mars-browser-agent/raw/main/releases/Mars-0.12.27-WXT.zip)**, then extract it. The extension's `manifest.json` is at the extracted folder's root.
+1. **[Download the extension ZIP](https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/download/v0.12.27/Mars-0.12.27-WXT.zip)**, then extract it. The extension's `manifest.json` is at the extracted folder's root.
 2. Open `chrome://extensions` in Chrome 125+, enable **Developer mode**, and select **Load unpacked**.
 3. Choose the extracted folder. Confirm Mars shows version **0.12.27** and pin the extension to your toolbar.
 4. Open **Welcome → Model** or **Settings → Providers**. Select your provider, enter your own key (or start your local model), choose **Find models**, and select a model.
