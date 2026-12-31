@@ -55,9 +55,26 @@ describe('cards', () => {
   });
 
   it('a site set to Ask has no Allow on this site', () => {
-    const html = render(card('write-card', { category: 'delete', site: 'bank.example', canRemember: false }));
+    const html = render(
+      card('write-card', { category: 'delete', site: 'bank.example', canRemember: false, siteAsks: true }),
+    );
     expect(html).not.toContain('Allow on this site');
-    expect(html).toContain('This site is set to always ask.');
+    expect(html).toContain('Settings → Permissions');
+  });
+
+  it('does not invent a site override for an unknown effect', () => {
+    const html = render(
+      card('write-card', {
+        category: 'action',
+        action: 'Double-click (two activations)',
+        site: 'example.test',
+        canRemember: false,
+        reason: 'Unknown effect',
+      }),
+    );
+    expect(html).not.toMatch(/always ask|Settings → Permissions|Allow on this site/);
+    expect(html).toContain('Double-click (two activations)');
+    expect(html).toContain('Allow once');
   });
 
   it('the input card warns about secrets and names the tab’s real site', () => {

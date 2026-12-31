@@ -7,7 +7,7 @@ import { kindOf } from './tools';
 export const INTERRUPTED_READ =
   'error INTERRUPTED (nothing dispatched; safe to retry)\nThe extension restarted during this call; nothing was changed. Call it again if needed.';
 export const INTERRUPTED_MUTATION =
-  'error INTERRUPTED (delivery unknown; look before retrying)\nThe extension restarted during this action; delivered: unknown. Observe before retrying.';
+  'error INTERRUPTED (delivery unknown; look before retrying)\nThe extension restarted during this action; delivered: unknown. Inspect only and report partial. Do not repeat the action.';
 export const SKIPPED_RESTART = 'skipped: the extension restarted before this call ran.';
 export const RESTART_NOTE = 'the browser connection restarted; all refs are invalid; take a snapshot first.';
 
@@ -29,7 +29,7 @@ export function takenOver(run: RunRecord): boolean {
   return (run.status as string) === 'paused';
 }
 
-export function planRestore(run: RunRecord, branch: Entry[]): RestorePlan {
+export function planRestore(run: RunRecord, branch: Entry[], turbo = false): RestorePlan {
   const prompt = run.pendingPrompt;
   const handoverCall = prompt?.kind === 'handover' ? prompt.answers?.toolCallId : undefined;
   const calls = openCalls(branch);
@@ -47,6 +47,7 @@ export function planRestore(run: RunRecord, branch: Entry[]): RestorePlan {
     if (call.toolCallId === handoverCall) continue;
     // An ask_user question waiting for the user opens again; its answer continues the same call.
     if (
+      !turbo &&
       call.toolName === 'ask_user' &&
       call.hasIntent &&
       prompt?.kind === 'ask-user' &&
@@ -63,7 +64,7 @@ export function planRestore(run: RunRecord, branch: Entry[]): RestorePlan {
     results.push({
       toolCallId: call.toolCallId,
       toolName: call.toolName,
-      text: kind === 'read' ? INTERRUPTED_READ : INTERRUPTED_MUTATION,
+      text: kind === 'mutate' || kind === 'state' ? INTERRUPTED_MUTATION : INTERRUPTED_READ,
       isError: true,
     });
   }

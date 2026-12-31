@@ -17,6 +17,17 @@ function vocabulary(english: string[], chinese: string[]): RegExp {
 export const PAY_WORDS = vocabulary(
   [
     'pay',
+    'paytm',
+    'send money',
+    'make transfer',
+    'confirm transfer',
+    'send payment',
+    'place booking',
+    'pagar',
+    'payer',
+    'bezahlen',
+    'paga',
+    'pague',
     'payment',
     'pay now',
     'buy',
@@ -37,7 +48,26 @@ export const PAY_WORDS = vocabulary(
     'transfer money',
     'top up',
   ],
-  ['付款', '支付', '购买', '下单', '结账', '结算', '充值', '订阅', '转账', '捐款'],
+  [
+    'भुगतान',
+    'पैसे भेजें',
+    'खरीदें',
+    'खरीदारी',
+    'చెల్లించండి',
+    'ಪಾವತಿ',
+    'الدفع',
+    'ادفع',
+    '付款',
+    '支付',
+    '购买',
+    '下单',
+    '结账',
+    '结算',
+    '充值',
+    '订阅',
+    '转账',
+    '捐款',
+  ],
 );
 export const DELETE_WORDS = vocabulary(
   [
@@ -172,6 +202,7 @@ export function classify(input: ClassifyInput): Classification {
       reason: `Enter submits the form (${facts.form.method.toUpperCase()} ${quote(facts.form.action)})`,
     };
   }
+  if (!name && facts.money) return { category: 'pay', reason: 'an unnamed control next to an amount' };
   const named = byName(name, facts.money, input.url);
   if (named) return named;
   if (DELETE_CLASSES.test(facts.classes))

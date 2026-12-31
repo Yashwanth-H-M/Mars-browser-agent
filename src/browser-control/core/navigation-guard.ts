@@ -35,6 +35,7 @@ export class NavigationGuard {
     private readonly allowed: (url: string) => boolean,
     /** Whether layer 3 must run: a list is configured in a session that holds the tab. */
     private readonly listsConfigured: () => boolean,
+    private readonly blockedChild: (url: string) => boolean = () => false,
   ) {
     const { cdp, topology } = attachment;
     this.#offs.push(
@@ -84,7 +85,9 @@ export class NavigationGuard {
     const mainFrame = event.frameId === topology.mainFrameId();
     let allow = true;
     try {
-      allow = !mainFrame || event.resourceType !== 'Document' || this.allowed(event.request.url);
+      allow =
+        event.resourceType !== 'Document' ||
+        (mainFrame ? this.allowed(event.request.url) : !this.blockedChild(event.request.url));
     } catch {
       allow = false; // fail closed
     }
@@ -94,9 +97,11 @@ export class NavigationGuard {
       } else {
         this.#events.push({
           layer: 3,
-          url: event.request.url,
+          url: mainFrame ? event.request.url : '',
           at: Date.now(),
-          detail: `The request to ${quote(event.request.url)} was stopped before it was sent.`,
+          detail: mainFrame
+            ? `The request to ${quote(event.request.url)} was stopped before it was sent.`
+            : 'An embedded document request was blocked by site policy.',
         });
         await cdp.send(undefined, 'Fetch.failRequest', { requestId: event.requestId, errorReason: 'Aborted' });
       }

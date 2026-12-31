@@ -7,7 +7,7 @@ import type { OldChat } from '@src/store/legacy';
 import { whatsNewStorage } from '@src/store/whats-new';
 import { useStorage } from '@src/ui/hooks';
 import { t } from '@src/ui/i18n';
-import { allGranted, requestOptionalPermissions, useGrantedPermissions } from '@src/ui/optional-permissions';
+import { allGranted, useGrantedPermissions } from '@src/ui/optional-permissions';
 import { WHATS_NEW, releaseOf } from '@src/ui/whats-new';
 
 const NO_CHATS: OldChat[] = [];
@@ -52,8 +52,8 @@ export function WhatsNewCard({ release }: { release: string }) {
     }
     if (granted && !allGranted(granted)) {
       rows.push(
-        // The request comes first in the click: Chrome takes it only while the click lasts.
-        <Row key="permissions" action={t('perm.features.allow')} run={() => void requestOptionalPermissions()}>
+        // Review each optional permission separately.
+        <Row key="permissions" action={t('settings.nav.permissions')} run={() => openSettings('permissions')}>
           {t('perm.features.title')}
         </Row>,
       );

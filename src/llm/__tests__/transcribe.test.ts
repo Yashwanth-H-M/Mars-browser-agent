@@ -42,6 +42,14 @@ describe('voice models', () => {
     expect(languageOptions('gemini', 'es-ES')).toEqual({});
   });
 
+  it('reports voice authentication failure without provider or recording text', async () => {
+    const fetch = async () => Response.json({ error: { message: 'MARKER_transcript synthetic-key' } }, { status: 401 });
+    const result = transcribeAudio({ kind: 'openai', modelName: 'gpt-transcribe', apiKey: 'synthetic-key' }, WAV, {
+      fetch,
+    });
+    await expect(result).rejects.toThrow(/^401 Authentication failed\. Check your session key\.$/);
+  });
+
   it('send the recording to OpenAI’s transcription endpoint', async () => {
     const { fetch, requests } = fakeFetch({ text: ' Book a table for two. ' });
     const text = await transcribeAudio({ kind: 'openai', modelName: 'gpt-transcribe', apiKey: 'sk-test' }, WAV, {

@@ -11,7 +11,9 @@ import {
   UploadArgsSchema,
   HoverArgsSchema,
   NavigateArgsSchema,
+  PointTargetSchema,
   PressArgsSchema,
+  SelectorTargetSchema,
   ReadArgsSchema,
   ScreenshotArgsSchema,
   ScrollArgsSchema,
@@ -50,7 +52,7 @@ export const TOOL_SPECS: ToolSpec[] = [
   {
     name: 'find',
     description:
-      'Find elements by role, name or text in the latest observation, without a model. Returns refs and their lines.',
+      'Find controls by role, name or text. Empty filters list available controls. Use paint-tool, paint-color or canvas roles for drawing.',
     args: FindArgsSchema,
     readOnly: true,
     capability: 'core',
@@ -66,7 +68,8 @@ export const TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'screenshot',
-    description: 'Capture the visible page, the full page or one element as PNG, optionally with ref labels.',
+    description:
+      'Capture the visible page ({}), full page or one element. A viewport capture can identify drawing controls by ref and CSS position.',
     args: ScreenshotArgsSchema,
     readOnly: true,
     capability: 'core',
@@ -75,7 +78,7 @@ export const TOOL_SPECS: ToolSpec[] = [
   {
     name: 'click',
     description:
-      'Click an element with trusted input after checking that it is visible, stable, enabled and not covered.',
+      'Click a visible unobstructed target by ref. No CSS selectors in Agent or Turbo. Select paint-tool or paint-color refs directly. For a canvas tap use a fresh viewport screenshot CSS point, never a bare canvas ref. Use count=2 for one double-click. Check the outcome.',
     args: ClickArgsSchema,
     readOnly: false,
     capability: 'core',
@@ -84,7 +87,7 @@ export const TOOL_SPECS: ToolSpec[] = [
   {
     name: 'drag',
     description:
-      'Drag an element and drop it onto another element. Useful for reordering items, matching, and drag-and-drop questions.',
+      'Drag one element onto another. Only for requested drawing, select a tool and color, inspect the canvas and use stroke. Check the image afterwards. Never sign or solve challenges.',
     args: DragArgsSchema,
     readOnly: false,
     capability: 'core',
@@ -93,7 +96,7 @@ export const TOOL_SPECS: ToolSpec[] = [
   {
     name: 'set',
     description:
-      'Give a control a value: text for fields, true or false for checkboxes, radios and switches, an option for selects. The value is read back.',
+      'Set text, a boolean toggle, select option, or numeric string for a slider (use set, not click or coordinates). For a search field use submit:true. Verify readback.',
     args: SetArgsSchema,
     readOnly: false,
     capability: 'core',
@@ -101,7 +104,7 @@ export const TOOL_SPECS: ToolSpec[] = [
   },
   {
     name: 'fill_form',
-    description: 'Set several fields in order, stopping at the first error, then optionally activate a submit control.',
+    description: 'Fill fields in order. Use only a distinct submit button. For searches use set with submit:true.',
     args: FillFormArgsSchema,
     readOnly: false,
     capability: 'core',
@@ -207,6 +210,18 @@ export function isReadOnly(spec: ToolSpec, args: Record<string, unknown>): boole
 }
 
 /** JSON Schema of a tool's arguments, for generated forms and tool definitions. */
-export function argsJsonSchema(spec: ToolSpec): unknown {
-  return z.toJSONSchema(spec.args, { unrepresentable: 'any' });
+export function argsJsonSchema(spec: ToolSpec, agent?: { vision: boolean }): unknown {
+  return z.toJSONSchema(spec.args, {
+    unrepresentable: 'any',
+    io: agent ? 'input' : 'output',
+    // Project the actual target union, including nested fields. A stroke's relative points are separate.
+    override: ({ zodSchema, jsonSchema }) => {
+      if (!agent || !(zodSchema instanceof z.ZodUnion) || !zodSchema.options.includes(SelectorTargetSchema)) return;
+      const paintClick = spec.name === 'click' && agent.vision;
+      jsonSchema.anyOf = jsonSchema.anyOf?.filter((_, i) => {
+        const option = zodSchema.options[i];
+        return option !== SelectorTargetSchema && (option !== PointTargetSchema || paintClick);
+      });
+    },
+  });
 }

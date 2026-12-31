@@ -420,7 +420,7 @@ export async function summarise(
     signal,
   });
   learnFrom(model, reply);
-  const text = reply.error ? '' : reply.text.trim();
+  const text = reply.error || reply.finish !== 'stop' || signal?.aborted ? '' : reply.text.trim();
   return text && !text.startsWith(NOTE_LABEL) ? text : null;
 }
 

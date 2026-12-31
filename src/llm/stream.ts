@@ -1,12 +1,19 @@
 // One streaming model call per turn, with no automatic tool execution: the loop runs the tools itself. Retries are
 // ours: rate limits, server errors and network failures get exponential backoff with jitter, honour Retry-After, and
-// stop after 3 attempts. Once text has streamed, an error ends the turn with a message rather than retrying (pi-ai's
-// model). The model's reasoning parts are read and discarded: no reasoning is stored or sent back.
+// stop at the configured attempt and delay limits. A partial reply ends the turn without retrying.
+// The model's reasoning parts are discarded.
 import { jsonSchema, streamText, tool } from 'ai';
 import type { JSONSchema7, ModelMessage, ToolSet } from 'ai';
 import type { ChatModel } from './providers';
 import type { WireEffort } from './catalogue';
-import { errorText, getApiCallStatusCode, isRetryable, retryAfterMs, unwrapError } from './errors';
+import {
+  errorText,
+  getApiCallStatusCode,
+  isRetryable,
+  providerErrorMessage,
+  retryAfterMs,
+  unwrapError,
+} from './errors';
 import { isContextOverflow } from './overflow';
 import { withSlot } from './limiter';
 
@@ -47,6 +54,8 @@ export interface TurnResult {
   /** Null when the server reported no usage. */
   usage: TokenUsage | null;
   error?: { message: string; status?: number; overflow: boolean; network?: boolean };
+  /** Safe capability signals for model probes, independent of displayed diagnostics. */
+  refused?: { reasoning: boolean; images: boolean };
   durationMs: number;
   attempts: number;
   /**
@@ -100,307 +109,24 @@ export function toToolSet(tools: Record<string, ToolDefinition>): ToolSet {
   );
 }
 
-export function normalizeToolInput(toolName: string, raw: unknown): Record<string, unknown> {
-  const input =
-    typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? { ...(raw as Record<string, unknown>) } : {};
-  if (typeof raw === 'string') {
-    if (toolName === 'navigate') return { url: raw };
-    if (toolName === 'click' || toolName === 'read' || toolName === 'hover') return { target: { ref: raw } };
-    if (toolName === 'ask_user') return { question: raw };
-    if (toolName === 'done') return { outcome: 'success', summary: raw };
-    return { value: raw };
-  }
-  if (toolName === 'click' || toolName === 'hover' || toolName === 'read' || toolName === 'set') {
-    if (input.ref && !input.target) {
-      input.target = { ref: String(input.ref) };
-      delete input.ref;
-    } else if (typeof input.target === 'string') {
-      input.target = { ref: input.target };
-    }
-  }
-  if (toolName === 'done') {
-    if (!input.outcome) input.outcome = 'success';
-    if (!input.summary && input.text) {
-      input.summary = input.text;
-      delete input.text;
-    }
-  }
-  if (toolName === 'ask_user') {
-    if (!input.question && input.text) {
-      input.question = input.text;
-      delete input.text;
-    }
-  }
-  return input;
-}
-
-export function parseRelaxedJson(raw: string): unknown {
-  let s = raw.trim();
-  if (s.startsWith('(') && s.endsWith(')')) s = s.slice(1, -1).trim();
-  if (!s) return {};
-
-  try {
-    return JSON.parse(s);
-  } catch {
-    // try relaxed parsing
-  }
-
-  if ((s.startsWith('{') && s.endsWith('}')) || (s.startsWith('[') && s.endsWith(']'))) {
-    try {
-      const relaxed = s
-        .replace(/([{,]\s*)([a-zA-Z_$][a-zA-Z0-9_$-]*)\s*:/g, '$1"$2":')
-        .replace(/'([^'\\]*(?:\\.[^'\\]*)*)'/g, '"$1"')
-        .replace(/,\s*([}\]])/g, '$1')
-        .replace(/\bTrue\b/g, 'true')
-        .replace(/\bFalse\b/g, 'false')
-        .replace(/\bNone\b/g, 'null');
-      return JSON.parse(relaxed);
-    } catch {
-      // try assignment syntax
-    }
-  }
-
-  if (/^[a-zA-Z_$][a-zA-Z0-9_$-]*\s*=/.test(s)) {
-    try {
-      const wrapped = '{' + s.replace(/([a-zA-Z_$][a-zA-Z0-9_$-]*)\s*=/g, '"$1":') + '}';
-      const relaxed = wrapped
-        .replace(/'([^'\\]*(?:\\.[^'\\]*)*)'/g, '"$1"')
-        .replace(/,\s*([}\]])/g, '$1')
-        .replace(/\bTrue\b/g, 'true')
-        .replace(/\bFalse\b/g, 'false')
-        .replace(/\bNone\b/g, 'null');
-      return JSON.parse(relaxed);
-    } catch {
-      // try string match
-    }
-  }
-
-  const strMatch = /^["'](.*)["']$/.exec(s);
-  if (strMatch) {
-    return strMatch[1];
-  }
-
-  return null;
-}
-
-function cleanUrl(raw: string): string {
-  let url = raw.trim().replace(/[»"'`\]),.]+$/, '');
-  try {
-    const parsed = new URL(url);
-    if (parsed.search && /(?:%[0-9a-fA-F]{2}){8,}/.test(parsed.search)) {
-      url = `${parsed.origin}${parsed.pathname}`;
-    }
-  } catch {
-    // invalid URL format, ignore
-  }
-  return url;
-}
-
-export function extractToolCallsFromText(rawText: string, tools: Record<string, ToolDefinition>): ToolCallRequest[] {
-  const text = rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim() || rawText.trim();
-  const known = new Set(Object.keys(tools));
-  const results: ToolCallRequest[] = [];
-
-  const tryAdd = (obj: unknown): boolean => {
-    if (!obj) return false;
-    if (Array.isArray(obj)) {
-      let addedAny = false;
-      for (const item of obj) {
-        if (tryAdd(item)) addedAny = true;
-      }
-      return addedAny;
-    }
-    if (typeof obj !== 'object') return false;
-    const record = obj as Record<string, unknown>;
-    const funcRecord = (record.function && typeof record.function === 'object' ? record.function : undefined) as
-      Record<string, unknown> | undefined;
-    const name = record.name || funcRecord?.name || record.tool;
-    let args = record.arguments || funcRecord?.arguments || record.args || record.parameters || {};
-    if (typeof args === 'string') {
-      try {
-        args = JSON.parse(args);
-      } catch {
-        // keep string
-      }
-    }
-    if (name && typeof name === 'string' && known.has(name)) {
-      results.push({
-        toolCallId: `call_${Math.random().toString(36).slice(2, 10)}`,
-        toolName: name,
-        input: normalizeToolInput(name, args),
-      });
-      return true;
-    }
-    return false;
-  };
-
-  // 1. Tag format: <tool_call>...</tool_call>
-  const tags = text.match(/<tool_call>([\s\S]*?)<\/tool_call>/g);
-  if (tags) {
-    for (const t of tags) {
-      const clean = t.replace(/<\/?tool_call>/g, '').trim();
-      const parsed = parseRelaxedJson(clean);
-      if (parsed) tryAdd(parsed);
-    }
-    if (results.length > 0) return results;
-  }
-
-  // 2. Direct JSON or code block
-  const stripped = text
-    .trim()
-    .replace(/^```(?:json|javascript|js|python|py)?\s*/i, '')
-    .replace(/\s*```$/, '')
-    .trim();
-  const directParsed = parseRelaxedJson(stripped);
-  if (directParsed && tryAdd(directParsed)) return results;
-
-  // 3. Function call syntax: tool_name(...)
-  for (const name of known) {
-    const regex = new RegExp(`(?:^|[\\s\`(\\[;]|call:|tool:)${name}\\s*\\(`, 'g');
-    let match: RegExpExecArray | null;
-    while ((match = regex.exec(text)) !== null) {
-      const openParenIndex = text.indexOf('(', match.index);
-      if (openParenIndex === -1) continue;
-      const startArgs = openParenIndex + 1;
-      let depth = 1;
-      let inString: string | null = null;
-      let endArgs = -1;
-      for (let i = startArgs; i < text.length; i++) {
-        const ch = text[i];
-        if (inString) {
-          if (ch === '\\') {
-            i++;
-            continue;
-          }
-          if (ch === inString) inString = null;
-        } else {
-          if (ch === '"' || ch === "'" || ch === '`') inString = ch;
-          else if (ch === '(') depth++;
-          else if (ch === ')') {
-            depth--;
-            if (depth === 0) {
-              endArgs = i;
-              break;
-            }
-          }
-        }
-      }
-      if (endArgs !== -1) {
-        const rawArgs = text.slice(startArgs, endArgs).trim();
-        const parsed = parseRelaxedJson(rawArgs);
-        if (parsed !== null) {
-          results.push({
-            toolCallId: `call_${Math.random().toString(36).slice(2, 10)}`,
-            toolName: name,
-            input: normalizeToolInput(name, parsed),
-          });
-        }
-      }
-    }
-  }
-  if (results.length > 0) return results;
-
-  // 4. Embedded JSON object
-  const matches = text.match(/\{[\s\S]*?"(?:name|tool)"\s*:\s*"[^"]+"[\s\S]*?\}/g);
-  if (matches) {
-    for (const m of matches) {
-      const parsed = parseRelaxedJson(m);
-      if (parsed) tryAdd(parsed);
-    }
-  }
-
-  // 5. Line calls: ask_user: ...
-  const askMatch = /(?:^|\n)\s*ask_user\s*:\s*(.+)(?:\n|$)/i.exec(text);
-  if (askMatch && known.has('ask_user')) {
-    let q = askMatch[1].trim();
-    if ((q.startsWith('"') && q.endsWith('"')) || (q.startsWith("'") && q.endsWith("'"))) {
-      q = q.slice(1, -1);
-    }
-    results.push({
-      toolCallId: `call_${Math.random().toString(36).slice(2, 10)}`,
-      toolName: 'ask_user',
-      input: { question: q },
-    });
-  }
-
-  // 6. Bare or shorthand line calls
-  if (known.has('snapshot') && /(?:^|\n)\s*(?:call:|tool:)?\s*`*snapshot(?:\(\))?`*[\s.;]*(?:\n|$)/i.test(text)) {
-    results.push({
-      toolCallId: `call_${Math.random().toString(36).slice(2, 10)}`,
-      toolName: 'snapshot',
-      input: {},
-    });
-    return results;
-  }
-
-  const clickLineMatch = /(?:^|\n)\s*(?:call:|tool:)?\s*`*click\s+\[?([a-zA-Z0-9_-]+)\]?`*[\s.;]*(?:\n|$)/i.exec(text);
-  if (clickLineMatch && known.has('click')) {
-    results.push({
-      toolCallId: `call_${Math.random().toString(36).slice(2, 10)}`,
-      toolName: 'click',
-      input: { target: { ref: clickLineMatch[1] } },
-    });
-    return results;
-  }
-
-  const readLineMatch = /(?:^|\n)\s*(?:call:|tool:)?\s*`*read\s+\[?([a-zA-Z0-9_-]+)\]?`*[\s.;]*(?:\n|$)/i.exec(text);
-  if (readLineMatch && known.has('read')) {
-    results.push({
-      toolCallId: `call_${Math.random().toString(36).slice(2, 10)}`,
-      toolName: 'read',
-      input: { target: { ref: readLineMatch[1] } },
-    });
-    return results;
-  }
-
-  if (known.has('navigate')) {
-    const navMatch = /(?:navigate(?:\s+to)?|goto|open|url:?)\s*[:=]?\s*[`"'(«]?\s*(https?:\/\/[^\s`"'»)\],]+)/i.exec(
-      text,
-    );
-    if (navMatch) {
-      results.push({
-        toolCallId: `call_${Math.random().toString(36).slice(2, 10)}`,
-        toolName: 'navigate',
-        input: { url: cleanUrl(navMatch[1]) },
-      });
-      return results;
-    }
-    const bracketUrl = /«(https?:\/\/[^»\s]+)»/.exec(text);
-    if (bracketUrl) {
-      results.push({
-        toolCallId: `call_${Math.random().toString(36).slice(2, 10)}`,
-        toolName: 'navigate',
-        input: { url: cleanUrl(bracketUrl[1]) },
-      });
-      return results;
-    }
-    const mdLink = /\[(?:[^\]]*)\]\((https?:\/\/[^\s)]+)\)/.exec(text);
-    if (mdLink) {
-      results.push({
-        toolCallId: `call_${Math.random().toString(36).slice(2, 10)}`,
-        toolName: 'navigate',
-        input: { url: cleanUrl(mdLink[1]) },
-      });
-      return results;
-    }
-  }
-
-  return results;
-}
-
-function sleepFor(ms: number, signal?: AbortSignal): Promise<void> {
+/** Pacing and retry delays both end on Stop. The caller checks the signal before sending. */
+export function waitForModelDelay(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
   return new Promise(resolve => {
-    const timer = setTimeout(resolve, ms);
-    signal?.addEventListener('abort', () => {
+    const finish = () => {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', finish);
       resolve();
-    });
+    };
+    const timer = setTimeout(finish, ms);
+    signal?.addEventListener('abort', finish, { once: true });
   });
 }
 
 export function backoffMs(attempt: number, policy: RetryPolicy, error: unknown, random = Math.random): number {
   const asked = retryAfterMs(error);
-  if (asked !== undefined) return Math.min(asked, policy.maxMs);
+  // The provider's minimum must never be shortened to fit the automatic wait budget.
+  if (asked !== undefined) return asked;
   const exp = policy.baseMs * 2 ** (attempt - 1);
   return Math.min(policy.maxMs, exp / 2 + random() * (exp / 2));
 }
@@ -464,12 +190,21 @@ export function withoutImages(messages: ModelMessage[]): ModelMessage[] | null {
 
 /** Runs one turn: streams the reply, collects its tool calls, retries before anything streamed. */
 export async function streamTurn(request: TurnRequest): Promise<TurnResult> {
+  const aborted = (): TurnResult => ({
+    text: '',
+    toolCalls: [],
+    finish: 'aborted',
+    usage: null,
+    durationMs: 0,
+    attempts: 0,
+  });
+  if (request.signal?.aborted) return aborted();
   const { maxConcurrent, baseUrl, kind } = request.chat.spec;
   if (!maxConcurrent) return streamTurnNow(request);
   try {
     return await withSlot(`${kind} ${baseUrl ?? ''}`, maxConcurrent, () => streamTurnNow(request), request.signal);
   } catch {
-    return { text: '', toolCalls: [], finish: 'aborted', usage: null, durationMs: 0, attempts: 0 };
+    return aborted();
   }
 }
 
@@ -500,7 +235,7 @@ export function sanitizeWellFormed<T>(val: T): T {
 
 async function streamTurnNow(request: TurnRequest): Promise<TurnResult> {
   const policy = request.retry ?? DEFAULT_RETRY;
-  const sleep = request.sleep ?? sleepFor;
+  const sleep = request.sleep ?? waitForModelDelay;
   const start = Date.now();
   const tools = request.tools && Object.keys(request.tools).length ? toToolSet(request.tools) : undefined;
   let attempt = 0;
@@ -514,7 +249,6 @@ async function streamTurnNow(request: TurnRequest): Promise<TurnResult> {
   for (;;) {
     attempt++;
     let text = '';
-    let reasoningText = '';
     let started = false;
     const toolCalls: ToolCallRequest[] = [];
     let finish: TurnFinish = 'other';
@@ -547,14 +281,12 @@ async function streamTurnNow(request: TurnRequest): Promise<TurnResult> {
           }
           case 'reasoning-delta': {
             started = true;
-            const deltaPart = part as { text?: string; reasoningText?: string; textDelta?: string };
-            const delta = deltaPart.text ?? deltaPart.reasoningText ?? deltaPart.textDelta ?? '';
-            reasoningText += delta;
+            // Never treat hidden reasoning as a reply or persist it.
             break;
           }
           case 'tool-call': {
             started = true;
-            const invalid = 'invalid' in part && part.invalid ? errorText(part.error) : undefined;
+            const invalid = 'invalid' in part && part.invalid ? 'Invalid tool arguments' : undefined;
             toolCalls.push({
               toolCallId: part.toolCallId,
               toolName: part.toolName,
@@ -589,35 +321,28 @@ async function streamTurnNow(request: TurnRequest): Promise<TurnResult> {
       return { text, toolCalls: [], finish: 'aborted', usage, durationMs: Date.now() - start, attempts: attempt };
     }
     if (failure === undefined) {
-      if (toolCalls.length === 0 && request.tools) {
-        if (text.trim()) {
-          const extracted = extractToolCallsFromText(text, request.tools);
-          if (extracted.length > 0) {
-            toolCalls.push(...extracted);
-            text = '';
-            finish = 'tool-calls';
-          }
-        }
-        if (toolCalls.length === 0 && reasoningText.trim()) {
-          const fromReasoning = extractToolCallsFromText(reasoningText, request.tools);
-          if (fromReasoning.length > 0) {
-            toolCalls.push(...fromReasoning);
-            text = '';
-            finish = 'tool-calls';
-          } else if (!text.trim()) {
-            text = reasoningText.replace(/<\/?think>/gi, '').trim();
-          }
+      // Text and reasoning cannot create calls. Reject partial, duplicate or unadvertised events.
+      const seen = new Set<string>();
+      const invalidIds = toolCalls.some(call => {
+        if (!call.toolCallId || seen.has(call.toolCallId)) return true;
+        seen.add(call.toolCallId);
+        return false;
+      });
+      if (invalidIds || (finish !== 'tool-calls' && finish !== 'length')) {
+        if (toolCalls.length && finish !== 'aborted') finish = 'error';
+        toolCalls.length = 0;
+      } else if (
+        finish === 'length' ||
+        toolCalls.some(call => call.invalid || !Object.hasOwn(request.tools ?? {}, call.toolName))
+      ) {
+        // Preserve native rejection receipts for the loop. No member of this batch can dispatch.
+        for (const call of toolCalls) {
+          call.input = {};
+          call.invalid = 'Incomplete or unsupported tool batch';
         }
       }
       const cost = usage && usage.cost === undefined ? await request.chat.takeCost?.() : undefined;
       if (usage && cost !== undefined) usage = { ...usage, cost };
-      if (!reasoningText.trim()) {
-        const thinkMatch = text.match(/<think>([\s\S]*?)<\/think>/i);
-        if (thinkMatch) {
-          reasoningText = thinkMatch[1].trim();
-          text = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
-        }
-      }
       const turnResult: TurnResult = {
         text,
         toolCalls,
@@ -630,21 +355,15 @@ async function streamTurnNow(request: TurnRequest): Promise<TurnResult> {
         ...(imagesDropped ? { imagesDropped } : {}),
         ...(reasoningIgnored ? { reasoningIgnored } : {}),
       };
-      if (reasoningText.trim()) {
-        Object.defineProperty(turnResult, 'reasoningText', {
-          value: reasoningText.trim(),
-          writable: true,
-          configurable: true,
-          enumerable: false,
-        });
-      }
       return turnResult;
     }
     // The same request once more, not counted as an attempt: at Low's value when None's was refused, without the option
     // when a value was refused, or without its images when they were.
     const status = getApiCallStatusCode(failure);
+    const detail = errorText(failure);
+    const refused = { reasoning: refusesReasoning(status, detail), images: refusesImages(status, detail) };
     const fallback = !started && request.fallback !== false;
-    if (fallback && reasoning !== undefined && refusesReasoning(status, errorText(failure))) {
+    if (fallback && reasoning !== undefined && refused.reasoning) {
       if (noneRetry !== undefined) {
         reasoning = noneRetry;
         noneRetry = undefined;
@@ -656,32 +375,46 @@ async function streamTurnNow(request: TurnRequest): Promise<TurnResult> {
       attempt--;
       continue;
     }
-    const stripped = fallback && refusesImages(status, errorText(failure)) ? withoutImages(messages) : null;
+    const stripped = fallback && refused.images ? withoutImages(messages) : null;
     if (stripped) {
       messages = stripped;
       imagesDropped = true;
       attempt--;
       continue;
     }
-    if (!started && attempt < policy.attempts && isRetryable(failure)) {
-      await sleep(backoffMs(attempt, policy, failure), request.signal);
+    const delay =
+      !started && attempt < policy.attempts && isRetryable(failure) ? backoffMs(attempt, policy, failure) : undefined;
+    if (delay !== undefined && delay <= policy.maxMs) {
+      await sleep(delay, request.signal);
       if (request.signal?.aborted) {
         return { text, toolCalls: [], finish: 'aborted', usage, durationMs: Date.now() - start, attempts: attempt };
       }
       continue;
     }
+    const overflow = status !== 429 && delay === undefined && isContextOverflow(failure);
+    const network = unwrapError(failure) instanceof TypeError;
+    const message =
+      delay === undefined
+        ? overflow
+          ? 'Input exceeds the model context. Shorten the task or reduce attachments.'
+          : network && status === undefined
+            ? 'Network error. Check the provider address and connection.'
+            : providerErrorMessage(status, status === 429 ? retryAfterMs(failure) : undefined)
+        : `${status === 429 ? 'Provider rate limit (429).' : 'Provider requested a longer wait.'} Automatic retry stopped. Wait at least ${Math.ceil(delay / 1000)} seconds before trying again.`;
     return {
       text,
       // A reply that failed part way runs none of its calls.
       toolCalls: [],
       finish: 'error',
       usage,
+      ...(refused.reasoning || refused.images ? { refused } : {}),
       error: {
-        message: errorText(failure),
-        status: getApiCallStatusCode(failure),
-        overflow: isContextOverflow(failure),
+        message: request.chat.spec.apiKey ? message.replaceAll(request.chat.spec.apiKey, '[redacted]') : message,
+        status,
+        // A per-minute token limit must not start a second request through context recovery.
+        overflow,
         // fetch rejects with a TypeError when the network fails.
-        network: unwrapError(failure) instanceof TypeError,
+        network,
       },
       durationMs: Date.now() - start,
       attempts: attempt,

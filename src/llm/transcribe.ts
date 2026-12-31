@@ -1,3 +1,5 @@
+import { providerFetch } from './destination';
+import { getApiCallStatusCode, providerErrorMessage, retryAfterMs } from './errors';
 // Voice input through a transcription model: OpenAI's or Gemini's, called with the user's key. The panel records a
 // short clip and sends it here; the text goes into the message box for the user to check and send. Knows nothing
 // about browsers: the audio arrives as bytes.
@@ -81,7 +83,7 @@ export function languageOptions(kind: ProviderKind, language?: string): Record<s
   };
 }
 
-/** Turns a recording into text with the chosen voice model: '' when nothing was heard. Throws the provider's error. */
+/** Turns a recording into text with the chosen voice model: '' when nothing was heard. Reports fixed diagnostics. */
 export async function transcribeAudio(
   spec: TranscriptionSpec,
   audio: Uint8Array,
@@ -90,9 +92,10 @@ export async function transcribeAudio(
   const { kind, modelName, apiKey } = spec;
   const baseURL = spec.baseUrl?.trim() ? { baseURL: spec.baseUrl.trim() } : {};
   let model;
-  if (kind === 'openai') model = createOpenAI({ apiKey, ...baseURL, fetch: options.fetch }).transcription(modelName);
+  if (kind === 'openai')
+    model = createOpenAI({ apiKey, ...baseURL, fetch: providerFetch(spec, options.fetch) }).transcription(modelName);
   else if (kind === 'gemini')
-    model = createGoogle({ apiKey, ...baseURL, fetch: options.fetch }).transcription(modelName);
+    model = createGoogle({ apiKey, ...baseURL, fetch: providerFetch(spec, options.fetch) }).transcription(modelName);
   else throw new Error(`${kind} has no voice models`);
   try {
     const result = await transcribe({
@@ -106,6 +109,6 @@ export async function transcribeAudio(
   } catch (error) {
     // The SDK throws when the model heard nothing; that is an empty transcript, not a failure.
     if (NoTranscriptGeneratedError.isInstance(error)) return '';
-    throw error;
+    throw new Error(providerErrorMessage(getApiCallStatusCode(error), retryAfterMs(error)));
   }
 }

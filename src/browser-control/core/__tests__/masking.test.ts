@@ -16,6 +16,7 @@ import {
 import { afterInput, basisOf } from '../interaction/gate';
 import { requestUrl } from '../interaction/evidence';
 import { presentedBoxes } from '../tools/labels';
+import { screenshot } from '../tools/observe';
 import { LayerError } from '../../protocol/errors';
 
 const load = (page: string): Capture =>
@@ -72,7 +73,47 @@ describe('code fields by name and label', () => {
   });
 });
 
+describe('screenshot mask resolution', () => {
+  it.each(['clear', 'frame', 'bounds', 'id'])('refuses unresolved sensitive pixels (%s)', async scenario => {
+    const attachment = {
+      topology: { frames: async () => [{ frameId: 'root', loaderId: '1' }] },
+      cdp: { send: async () => ({ cssLayoutViewport: { pageX: 0, pageY: 0 }, quads: [] }) },
+      page: { screenshot: async () => ({ base64: 'PIXEL_MARKER', width: 200, height: 100 }) },
+    };
+    const node = {
+      masked: true,
+      frameId: scenario === 'frame' ? 'gone' : 'root',
+      backendNodeId: scenario === 'id' ? undefined : 4,
+      children: [],
+    };
+    const tab = {
+      tabId: 1,
+      attachment,
+      actionSeq: 0,
+      probe: { callGlobal: async () => ({ width: 200 }) },
+      last: {
+        at: Date.now(),
+        actionSeq: 0,
+        loaders: [['root', '1']],
+        observation: { tree: scenario === 'clear' ? [] : [node], unplaced: [] },
+      },
+    };
+    const ctx = { tab: () => tab, attach: async () => attachment } as unknown as Parameters<typeof screenshot>[0];
+    const shot = screenshot(ctx, {} as Parameters<typeof screenshot>[1]);
+    if (scenario === 'clear') expect((await shot).data?.base64).toBe('PIXEL_MARKER');
+    else {
+      await expect(shot).rejects.toMatchObject({ code: 'CAPTURE_FAILED' });
+      expect(tab.last).toBeUndefined();
+    }
+  });
+});
+
 describe('audit redaction', () => {
+  it('omits upload bytes, filenames and paths even on a rejected call', () => {
+    const args = { attachments: [{ name: 'MARKER_file', base64: 'MARKER_content' }], paths: ['MARKER_path'] };
+    expect(JSON.stringify(redactArgs('upload', args))).not.toContain('MARKER_');
+    expect(args.attachments[0].base64).toBe('MARKER_content');
+  });
   it('replaces typed and set values, field values and expected values', () => {
     expect(redactArgs('type', { text: 'hunter2', target: { ref: 'e1' } })).toEqual({
       text: '‹redacted, 7 characters›',

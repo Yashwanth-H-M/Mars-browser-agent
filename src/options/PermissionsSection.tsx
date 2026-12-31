@@ -4,6 +4,7 @@
 // access grants or secrets. The default mode is in Settings → General.
 import { Fragment, useState } from 'react';
 import { siteRulesStorage } from '@src/store/settings';
+import { needsSiteReview, upgradeStorage, acceptReplacementRules } from '@src/store/legacy';
 import type { SiteRule, SiteRuleEntry } from '@src/store/settings';
 import { Button, Input, Notice, Select } from '@src/ui/components';
 import { BrowserFeaturesCard } from './BrowserFeaturesCard';
@@ -17,7 +18,6 @@ const EMPTY: Record<string, SiteRuleEntry> = {};
 
 /** The three rules, each with what it does, listed above the sites. */
 const RULES = [
-  ['perm.allow', 'perm.allowHint'],
   ['perm.ask', 'perm.askHint'],
   ['perm.block', 'perm.blockHint'],
 ] as const;
@@ -45,8 +45,10 @@ function date(iso?: string): string {
 
 export function PermissionsSection() {
   const rules = useStorage(siteRulesStorage, EMPTY);
+  const migration = useStorage(upgradeStorage, null);
+  const [failedReview, setFailedReview] = useState(false);
   const [site, setSite] = useState('');
-  const [rule, setRule] = useState<SiteRule>('allow');
+  const [rule, setRule] = useState<SiteRule>('ask');
   const [error, setError] = useState(false);
   const sites = Object.entries(rules).sort(([a], [b]) => a.localeCompare(b));
   const setRuleOf = (key: string, value: SiteRule) =>
@@ -54,6 +56,32 @@ export function PermissionsSection() {
   return (
     <div className="flex flex-col gap-6">
       <h2 className="sr-only">{t('settings.nav.permissions')}</h2>
+      {migration && needsSiteReview(migration) && (
+        <SettingsCard title="Browser tasks paused" description="Review the site rules below before resuming.">
+          <p className="text-sm">
+            Mars could not verify all restrictions from the previous version. An allowlist, wildcard or page-specific
+            restriction may be missing. Block any sites you need to protect first. Replacing the old rules permits
+            access to unblocked sites during browser tasks. Keep tasks paused if you need the old restrictions.
+            Text-only Chat stays available.
+          </p>
+          <Button
+            type="button"
+            onClick={() => {
+              if (
+                !window.confirm(
+                  'Replace the previous restrictions with the current site rules? Browser tasks can access unblocked sites.',
+                )
+              )
+                return;
+              void acceptReplacementRules(migration.at, rules).catch(() => setFailedReview(true));
+            }}>
+            Replace old restrictions and resume browser tasks
+          </Button>
+          {failedReview && (
+            <p role="alert">Could not save your choice. Reload Settings and review the current rules.</p>
+          )}
+        </SettingsCard>
+      )}
       <MicrophoneCard />
       <BrowserFeaturesCard />
       <SettingsCard title={t('perm.sites')} description={t('perm.sitesHint')} className="flex flex-col gap-8">
@@ -86,9 +114,8 @@ export function PermissionsSection() {
                     <td className="py-2">
                       <Select
                         aria-label={t('perm.ruleFor', { site: key })}
-                        value={entry.rule}
+                        value={entry.rule === 'allow' ? 'ask' : entry.rule}
                         onChange={e => void setRuleOf(key, e.target.value as SiteRule)}>
-                        <option value="allow">{t('perm.allow')}</option>
                         <option value="ask">{t('perm.ask')}</option>
                         <option value="block">{t('perm.block')}</option>
                       </Select>
@@ -133,7 +160,6 @@ export function PermissionsSection() {
               className="w-64"
             />
             <Select aria-label={t('perm.rule')} value={rule} onChange={e => setRule(e.target.value as SiteRule)}>
-              <option value="allow">{t('perm.allow')}</option>
               <option value="ask">{t('perm.ask')}</option>
               <option value="block">{t('perm.block')}</option>
             </Select>

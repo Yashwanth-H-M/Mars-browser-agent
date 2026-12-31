@@ -19,6 +19,11 @@ export type ConfirmPolicy = 'sensitive' | 'always' | 'never';
 
 export interface GateInput {
   action: string;
+  /** Only an unmodified primary double-click can be presented as one two-activation gesture. */
+  gesture?: 'double' | 'other-multiple';
+  contextClick?: boolean;
+  sliderValue?: number;
+  drawing?: boolean | 'selection' | 'tap';
   /** activate: a click or Enter/Space on a button or link; enter: Enter in a field; none: no classification. */
   mode: 'activate' | 'enter' | 'none';
   frame: FrameRecord;
@@ -36,6 +41,10 @@ export interface GateInput {
 }
 
 export interface GateResult {
+  /** Bound to this dispatch only. Recheck even between the two pointer presses. */
+  taskCheck?: () => Promise<boolean>;
+  /** An activation whose effect could not be established needs its own one-time approval. */
+  uncertain?: boolean;
   /** The category, when the action was classified as sensitive (also under the 'never' policy). */
   category: SensitiveCategory | undefined;
   /** The user approved it (now, or earlier for this site). */
@@ -52,6 +61,39 @@ export interface GateResult {
 /** A classification with what it rests on: the category, its reason (names, amount) and, for a submission, where. */
 export interface Judgement extends Classification {
   basis: string;
+  uncertain?: boolean;
+  reviewableDouble?: boolean;
+  demo?: 'right' | 'double' | 'slider';
+  drawingSurface?: boolean;
+}
+
+/** Page wording alone cannot authorize an otherwise unknown activation. */
+async function routineActivation(
+  ctx: ToolContext,
+  frame: FrameRecord,
+  objectId: string,
+  role: string,
+  facts: FormFacts,
+): Promise<boolean> {
+  if (facts.submitter) return !!facts.form?.search && facts.form.method.toLowerCase() === 'get';
+  if (facts.isLink) {
+    if (role !== 'link' || (facts.tag !== 'a' && facts.tag !== 'area')) return false;
+    const destination = await ctx
+      .tab()
+      .probe!.call<{ kind: string; url: string; method: string } | null>(
+        frame,
+        objectId,
+        'navigationTarget',
+        'activate',
+      );
+    return destination?.kind === 'link' && destination.method === 'GET' && /^https?:\/\//i.test(destination.url);
+  }
+  // Focus a native editor or open the browser's own disclosure or selection UI.
+  return (
+    (facts.textEntry && (facts.tag === 'input' || facts.tag === 'textarea')) ||
+    facts.tag === 'summary' ||
+    facts.tag === 'select'
+  );
 }
 
 let nextPrompt = 1;
@@ -94,6 +136,35 @@ export async function classifyOn(
   // The name Chrome gave is what is classified. A reason quotes the name: when that name holds a masked value, the
   // reason (shown to the user and kept in the audit) quotes the name as it was printed instead.
   const judged = classify({ mode: input.mode, name: input.name, role: input.role, facts, url: input.frame.url });
+  if (
+    ctx.session.handover &&
+    input.mode === 'activate' &&
+    !judged.category &&
+    !(await routineActivation(ctx, input.frame, input.objectId, input.role, facts))
+  ) {
+    const neutral = !facts.form && !facts.submitter && !facts.isLink && !facts.money && !facts.textEntry;
+    const control =
+      neutral && input.role === 'button' && facts.tag === 'button' && facts.type === 'button' && facts.localFeedback
+        ? /^(double|right)[ -]click(?: me| here)?$/i.exec(input.name.trim())?.[1].toLowerCase()
+        : undefined;
+    return {
+      category: null,
+      uncertain: true,
+      drawingSurface: neutral && facts.drawingSurface === true,
+      demo: control === 'double' || control === 'right' ? control : neutral && facts.slider ? 'slider' : undefined,
+      // Only eligibility to ASK about the full gesture. Names and sites never authorize it.
+      reviewableDouble:
+        input.role === 'button' &&
+        facts.tag === 'button' &&
+        !facts.form &&
+        !facts.submitter &&
+        !facts.isLink &&
+        !facts.money &&
+        !facts.textEntry,
+      reason: 'This control may change the site. Its effect is unknown. Review this action before allowing it.',
+      basis: JSON.stringify([input.frame.url, input.role, input.name, facts]),
+    };
+  }
   const name = input.name.trim();
   const result =
     input.shown !== undefined && name ? { ...judged, reason: judged.reason.split(name).join(input.shown) } : judged;
@@ -131,8 +202,22 @@ export async function assertJudged(
   gate: GateResult,
   next: string,
 ): Promise<void> {
-  if (ctx.session.confirmPolicy === 'never') return;
+  if (ctx.session.confirmPolicy === 'never' && !ctx.session.handover) return;
   const now = await classifyOn(ctx, input);
+  if (gate.category && gate.taskCheck && (now.category !== gate.category || !(await gate.taskCheck())))
+    throw new LayerError('TARGET_CHANGED', 'The action or Turbo policy changed before dispatch. Observe again.');
+  if (
+    (now.uncertain || gate.uncertain) &&
+    (!gate.uncertain ||
+      !now.uncertain ||
+      now.basis !== gate.basis ||
+      !(gate.taskCheck ? await gate.taskCheck() : gate.confirmedByUser))
+  ) {
+    throw new LayerError(
+      'TARGET_CHANGED',
+      `${input.description} changed before ${next}. Observe and request a new decision.`,
+    );
+  }
   if (now.category && now.category !== gate.category) {
     throw new LayerError(
       'TARGET_CHANGED',
@@ -164,6 +249,8 @@ export async function confirmGate(ctx: ToolContext, input: GateInput): Promise<G
   const session = ctx.session;
   const policy = session.confirmPolicy;
   let category: SensitiveCategory | undefined;
+  let uncertain = false;
+  let demo: 'double' | 'right' | 'drawing' | number | undefined;
   let reason = 'not classified';
   let basis: string | undefined;
   if (input.category) {
@@ -172,8 +259,40 @@ export async function confirmGate(ctx: ToolContext, input: GateInput): Promise<G
   } else if (input.mode !== 'none') {
     const result = await classifyOn(ctx, { ...input, mode: input.mode });
     category = result.category ?? undefined;
+    uncertain = !!result.uncertain;
+    if (!input.frame.parentFrameId && input.frame.loaderId && input.mode === 'activate') {
+      if (result.demo === 'double' && input.gesture === 'double') demo = 'double';
+      if (result.demo === 'right' && input.contextClick) demo = 'right';
+      if (result.demo === 'slider') demo = input.sliderValue;
+      if (input.drawing && result.drawingSurface) {
+        const selection =
+          input.role === 'paint-color' ||
+          (input.role === 'paint-tool' &&
+            /^(?:pencil|brush|airbrush|fill with color|pick color|eraser(?:\/color eraser)?|line|curve|rectangle|rounded rectangle|polygon|ellipse)$/i.test(
+              input.name,
+            ));
+        if (input.drawing === 'selection' ? selection : input.role === 'canvas') demo = 'drawing';
+      }
+    }
     reason = result.reason;
     basis = result.basis;
+    if (input.drawing) {
+      if (category || !uncertain)
+        throw new LayerError('NEEDS_USER', 'Only an unclassified drawing surface may receive a reviewed stroke.');
+      reason =
+        input.drawing === 'selection'
+          ? 'Review this drawing control before selecting it.'
+          : 'Allow one drawing gesture only if you requested it. Never approve a signature, transaction or verification challenge.';
+    }
+    if (input.gesture && (category || (uncertain && !(input.gesture === 'double' && result.reviewableDouble)))) {
+      throw new LayerError(
+        'INVALID_ARGUMENT',
+        `${input.description} is a ${category ?? 'potential write'} action (${reason}). Only a single activation can be requested. Nothing was dispatched.`,
+      );
+    }
+    if (input.gesture === 'double' && uncertain)
+      reason =
+        'The effect is unknown. Each click may change the site. Allow both clicks only if you intend this double-click.';
   }
   // Protected steps are the user's, decided before any policy is asked.
   if (session.handover && input.textInput && input.objectId) {
@@ -187,27 +306,138 @@ export async function confirmGate(ctx: ToolContext, input: GateInput): Promise<G
       );
     }
   }
-  if (session.handover && (category === 'pay' || category === 'grant')) {
-    const payUrl = (await ctx.controller.host.tabs.get(ctx.tab().tabId))?.url ?? '';
+  const tabUrl = (await ctx.controller.host.tabs.get(ctx.tab().tabId))?.url ?? '';
+  const site = siteOf(tabUrl);
+  const question = {
+    category: category === 'submit' || category === 'delete' || category === 'upload' ? category : ('action' as const),
+    site,
+    tabId: ctx.tab().tabId,
+  };
+  const hostDecision =
+    (uncertain || (category && category !== 'pay')) && session.decideWrite
+      ? await session.decideWrite(question)
+      : undefined;
+  if (session.handover && (category === 'pay' || (category === 'grant' && !hostDecision?.turbo))) {
+    const payUrl = tabUrl;
     throw new LayerError(
       'USER_STEP',
       `${input.description} is ${category === 'pay' ? 'a payment' : 'an access grant'} (${reason}). It is the user's step: nothing was dispatched.`,
       { details: { reason: category, target: input.description, site: siteOf(payUrl) } satisfies UserStepDetails },
     );
   }
-  const tabUrl = (await ctx.controller.host.tabs.get(ctx.tab().tabId))?.url ?? '';
-  const site = siteOf(tabUrl);
+  // Keep the original classification and its target binding. Turbo never simulates a user approval.
+  if (hostDecision?.turbo && session.decideWrite) {
+    const decide = session.decideWrite;
+    const frameHost = input.frame?.url ? siteOf(input.frame.url) : site;
+    const allowed = async (host: string) => {
+      const d = await decide({ ...question, site: host });
+      return d.turbo === true && d.decision === 'run' && !d.siteAsks;
+    };
+    const taskCheck = async () => {
+      if (
+        ctx.signal?.aborted ||
+        ctx.tab().tabId !== question.tabId ||
+        session.decideWrite !== decide ||
+        (await ctx.controller.host.tabs.get(question.tabId))?.url !== tabUrl ||
+        !(await allowed(site))
+      )
+        return false;
+      if (frameHost !== site && !(await allowed(frameHost))) return false;
+      if (input.mode !== 'none' && ctx.tab().probe) {
+        const dest = await ctx
+          .tab()
+          .probe!.call<{ url: string } | null>(input.frame, input.objectId, 'navigationTarget', input.mode);
+        if (dest?.url && siteOf(dest.url) !== site && !(await allowed(siteOf(dest.url)))) return false;
+      }
+      return !ctx.signal?.aborted && (await allowed(site));
+    };
+    if (
+      policy === 'always' ||
+      !site ||
+      hostDecision.siteAsks ||
+      hostDecision.decision !== 'run' ||
+      !(await taskCheck())
+    )
+      throw new LayerError(
+        'URL_NOT_ALLOWED',
+        'Turbo skipped this action because of site restrictions or a changed context. Do not retry it.',
+      );
+    if (
+      uncertain &&
+      !input.name.trim() &&
+      !input.drawing &&
+      input.sliderValue === undefined &&
+      !input.gesture &&
+      !input.contextClick
+    )
+      throw new LayerError(
+        'NOT_INTERACTABLE',
+        'This control has no accessible label. Use a clearly identified alternative.',
+      );
+    return {
+      category,
+      confirmedByUser: false,
+      prompted: false,
+      reason,
+      basis,
+      allowedBy: 'auto',
+      taskCheck,
+      ...(uncertain ? { uncertain: true } : {}),
+    };
+  }
   // A host write policy decides classified writes; otherwise the session's fixed confirmation policy does, as in the
   // test panel.
   let canRemember = category === 'submit';
+  let siteAsks = false;
   if (session.decideWrite && (category === 'submit' || category === 'delete' || category === 'upload')) {
-    const decision = await session.decideWrite({ category, site, tabId: ctx.tab().tabId });
-    if (decision.decision === 'run') {
+    const decision = hostDecision!;
+    if (decision.decision === 'run' && !decision.siteAsks) {
       return { category, confirmedByUser: false, prompted: false, reason, basis, allowedBy: decision.by ?? 'auto' };
     }
-    canRemember = decision.canRemember;
+    siteAsks = decision.siteAsks === true;
+    canRemember = decision.canRemember && !siteAsks;
+  } else if (uncertain && session.decideWrite) {
+    // A site rule, model intent or a matching label never grants permission.
+    const decision = session.decideWrite;
+    const question = { category: 'action' as const, site, tabId: ctx.tab().tabId };
+    const policyAnswer = hostDecision!;
+    siteAsks = policyAnswer.siteAsks === true;
+    const claim = session.hooks?.claimGesture;
+    if (
+      policy !== 'always' &&
+      demo !== undefined &&
+      claim &&
+      policyAnswer.siteAsks === false &&
+      site &&
+      input.frame.url === tabUrl
+    ) {
+      const current = await claim(question.tabId, tabUrl, demo);
+      if (current) {
+        const taskCheck = async () =>
+          session.hooks.claimGesture === claim &&
+          ctx.tab().tabId === question.tabId &&
+          (await decision(question)).siteAsks === false &&
+          (await current()) &&
+          session.hooks.claimGesture === claim &&
+          !ctx.signal?.aborted;
+        return {
+          category,
+          uncertain: true,
+          confirmedByUser: false,
+          prompted: false,
+          taskCheck,
+          reason:
+            demo === 'drawing'
+              ? 'Requested drawing in this local editor'
+              : 'Requested demonstration on the current document',
+          basis,
+          allowedBy: 'auto',
+        };
+      }
+    }
+    canRemember = false;
   } else {
-    const needed = policy === 'always' || (policy === 'sensitive' && category !== undefined);
+    const needed = uncertain || policy === 'always' || (policy === 'sensitive' && category !== undefined);
     if (!needed) return { category, confirmedByUser: false, prompted: false, reason, basis };
   }
 
@@ -257,6 +487,7 @@ export async function confirmGate(ctx: ToolContext, input: GateInput): Promise<G
       intent: input.intent,
       reason,
       canRemember,
+      ...(siteAsks ? { siteAsks: true } : {}),
     },
     ctx.tab().secrets,
     MASK,
@@ -322,7 +553,7 @@ export async function confirmGate(ctx: ToolContext, input: GateInput): Promise<G
     );
   // The approval was for this site: the tab must still be on it.
   const now = siteOf((await ctx.controller.host.tabs.get(ctx.tab().tabId))?.url ?? '');
-  if (now !== site) {
+  if (now !== site || (await ctx.controller.host.tabs.get(ctx.tab().tabId))?.url !== tabUrl) {
     throw new LayerError(
       'TARGET_CHANGED',
       `The tab left ${quote(site)} while the user decided (it is on ${quote(now)} now). Nothing was dispatched.`,
@@ -332,7 +563,15 @@ export async function confirmGate(ctx: ToolContext, input: GateInput): Promise<G
   if (!session.decideWrite && answer === 'approve-remember' && category === 'submit') {
     session.rememberedSubmitOrigins.add(origin);
   }
-  return { category, confirmedByUser: true, prompted: true, reason, basis, allowedBy: 'user' };
+  return {
+    category,
+    confirmedByUser: true,
+    prompted: true,
+    reason,
+    basis,
+    allowedBy: 'user',
+    ...(uncertain ? { uncertain: true } : {}),
+  };
 }
 
 /**

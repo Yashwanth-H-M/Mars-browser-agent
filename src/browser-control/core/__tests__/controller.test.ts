@@ -63,14 +63,17 @@ describe('release while attaching (an unshared tab is left detached)', () => {
 
 describe('navigate from a page the debugger cannot attach to', () => {
   /** A tab on chrome://extensions; `lands` is where a load through chrome.tabs ends, after any redirects. */
-  async function restricted(lands?: string) {
+  async function restricted(lands?: string, stop?: AbortController) {
     const calls: string[] = [];
     const attachment = fakeAttachment(9);
     let loaded: string | null = null;
     const attacher = {
       attach: vi.fn(async () => {
         calls.push('attach');
-        if (!loaded) throw new LayerError('PAGE_NOT_SUPPORTED', 'chrome://extensions cannot be controlled');
+        if (!loaded) {
+          stop?.abort();
+          throw new LayerError('PAGE_NOT_SUPPORTED', 'chrome://extensions cannot be controlled');
+        }
         return attachment;
       }),
     };
@@ -94,12 +97,53 @@ describe('navigate from a page the debugger cannot attach to', () => {
     return { session, calls, attachment };
   }
 
+  it.each([{ intent: 'Do not navigate to https://example.com/' }, { action: 'reload', url: 'https://example.com/' }])(
+    'requires one unambiguous structured destination before attaching: %j',
+    async args => {
+      const { session, calls } = await restricted();
+      const result = await session.call('navigate', { ...args, tabId: 9 });
+      expect({ error: result.error?.code, calls }).toEqual({ error: 'INVALID_ARGUMENT', calls: [] });
+    },
+  );
+
+  it('does not load a page after Stop during debugger attachment', async () => {
+    const stop = new AbortController();
+    const { session, calls } = await restricted(undefined, stop);
+    const result = await session.call('navigate', { url: 'https://example.com/', tabId: 9 }, { signal: stop.signal });
+    expect({ error: result.error?.code, calls }).toEqual({ error: 'CANCELLED', calls: ['attach'] });
+  });
+
   it('loads the URL through chrome.tabs, then attaches', async () => {
     const { session, calls } = await restricted();
     const result = await session.call('navigate', { url: 'https://example.com/', tabId: 9 });
     expect(result.ok).toBe(true);
     expect(result.data).toMatchObject({ url: 'https://example.com/', readiness: 'load' });
     expect(calls).toEqual(['attach', 'load https://example.com/', 'attach']);
+  });
+
+  it.each(['commit', 'redirect'])('keeps dispatch evidence for a policy failure after %s', async scenario => {
+    const { session, attachment } = await restricted();
+    const request = { url: 'https://example.com/', tabId: 9 };
+    expect((await session.call('navigate', request)).ok).toBe(true);
+    attachment.page.goto = async () => {
+      const url = 'https://blocked.test/';
+      if (scenario === 'commit') {
+        for (const [notify] of vi.mocked(attachment.topology.onFrameEvent).mock.calls)
+          notify({ type: 'navigated', frameId: 'main', url });
+      } else {
+        const paused = vi.mocked(attachment.cdp.on).mock.calls.find(([event]) => event === 'Fetch.requestPaused');
+        paused![1](
+          { requestId: 'redirect', frameId: 'main', resourceType: 'Document', request: { url, method: 'GET' } },
+          undefined,
+        );
+      }
+      throw new Error('navigation interrupted');
+    };
+    const result = await session.call('navigate', request);
+    expect(result.error).toMatchObject({
+      code: 'URL_NOT_ALLOWED',
+      delivered: scenario === 'commit' ? true : 'unknown',
+    });
   });
 
   it('checks where the load ended: a blocked site reached by a redirect is reported and left', async () => {
@@ -112,7 +156,7 @@ describe('navigate from a page the debugger cannot attach to', () => {
   it('does not leave the page for a refused URL, or for back, forward and reload', async () => {
     const { session, calls } = await restricted();
     const refused = await session.call('navigate', { url: 'https://blocked.test/', tabId: 9 });
-    expect(refused.error?.code).toBe('URL_NOT_ALLOWED');
+    expect(refused.error).toMatchObject({ code: 'URL_NOT_ALLOWED', delivered: false });
     const back = await session.call('navigate', { action: 'back', tabId: 9 });
     expect(back.error?.code).toBe('PAGE_NOT_SUPPORTED');
     expect(calls.some(c => c.startsWith('load'))).toBe(false);

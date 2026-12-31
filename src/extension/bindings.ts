@@ -143,7 +143,7 @@ export class TabScope {
     state.tabs[tabId] = { conversationId, origin };
     await save();
     await this.#group(conversationId, tab);
-    // The panel follows the group: the conversation's panel is enabled on every tab in it.
+    // Enable the panel on the explicitly shared tab.
     await chrome.sidePanel.setOptions({ tabId, path: PANEL_PATH, enabled: true }).catch(() => undefined);
     this.hooks.changed(conversationId, [tabId], []);
     return { ok: true };
@@ -283,11 +283,11 @@ export class TabScope {
     const state = await load();
     const owner = state.tabs[tabId]?.conversationId;
     const joined = Object.entries(state.groups).find(([, g]) => g.groupId === groupId)?.[0];
-    if (owner && owner !== joined) await this.remove(owner, tabId, { ungroup: false, keepPanel: !!joined });
-    if (joined && owner !== joined) {
-      const result = await this.add(joined, tabId, 'user', { move: true });
-      // A tab on a blocked site is kept out of the group.
-      if (!result.ok && result.reason === 'blocked') await chrome.tabs.ungroup(tabId).catch(() => undefined);
+    if (owner && owner !== joined) await this.remove(owner, tabId, { ungroup: false });
+    // A group event cannot attest to a sharing decision. Only an explicit add may grant scope.
+    if (joined && owner !== joined && !state.tabs[tabId]) {
+      const tab = await chrome.tabs.get(tabId).catch(() => null);
+      if (tab?.groupId === groupId && !state.tabs[tabId]) await chrome.tabs.ungroup(tabId).catch(() => undefined);
     }
   }
 

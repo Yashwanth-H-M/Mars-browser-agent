@@ -34,8 +34,8 @@ export function createStorage<D>(
       const previous = cache ?? (await get());
       const next =
         typeof value === 'function' ? await (value as (previous: D) => D | Promise<D>)(previous) : (value as D);
-      cache = next;
       await chromeStorage()?.set({ [key]: next });
+      cache = next;
       emit();
     },
     getSnapshot: () => cache,

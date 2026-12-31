@@ -70,6 +70,18 @@ export function AttachmentChips({ files, onRemove }: { files: PendingFile[]; onR
 export type LauncherItem =
   { kind: 'shortcut'; shortcut: SavedShortcut } | { kind: 'command'; command: 'new' | 'compact' };
 
+/** Tab and Shift+Tab move focus. Composition commits must never start a task. */
+export function submitsComposer(event: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'isComposing' | 'keyCode'>) {
+  return event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229;
+}
+
+/** Saved shortcuts may narrow authority. Only the mode selector can opt into Turbo. */
+export function shortcutOptions(s: SavedShortcut, mode: PermissionMode, active: boolean) {
+  if (active) return {};
+  if (s.mode === 'auto' && mode !== 'auto') return null;
+  return { mode: s.mode, model: s.model, startUrl: s.startUrl, shortcut: true as const };
+}
+
 /** What `/query` offers: pinned shortcuts, the others, then `/new` and `/compact`. */
 export function launcherItems(query: string, shortcuts: SavedShortcut[]): LauncherItem[] {
   const q = query.toLowerCase();
@@ -174,6 +186,7 @@ export function Composer({
   onScreenshot,
   onRemoveFile,
   transcribe,
+  voiceThread,
   onOpenSettings,
   quotes = [],
   onRemoveQuote,
@@ -212,6 +225,7 @@ export function Composer({
    * Without it, no microphone button.
    */
   transcribe?: ((audio: Uint8Array) => Promise<string>) | null;
+  voiceThread?: string | null;
   /** Opens Settings at Providers (where the voice model is chosen) or Permissions (the microphone). */
   onOpenSettings?: (section: 'providers' | 'permissions') => void;
   /** Selections to send with the next message, as quote chips. */
@@ -220,7 +234,7 @@ export function Composer({
   /** The user's shortcuts, for the `/` launcher. */
   shortcuts?: SavedShortcut[];
   /** A shortcut or a command picked in the launcher. */
-  onLaunch?: (item: LauncherItem) => void;
+  onLaunch?: (item: LauncherItem) => boolean | void;
   /** No model is set up: nothing can be typed, attached or recorded until one is. */
   noModel?: boolean;
 }) {
@@ -286,10 +300,18 @@ export function Composer({
     };
   }, []);
 
-  /**
-   * Stops the recording and sends it to the voice model chosen now; if none is chosen any more, the recording is
-   * dropped. What was said goes into the input, after what is there, for the user to check and send.
-   */
+  // Never transfer a clip to another account, or its transcript to another thread.
+  const recording = useRef<{ transcribe: typeof transcribe; voiceThread: typeof voiceThread }>({
+    transcribe: null,
+    voiceThread: null,
+  });
+  const sameVoice = () =>
+    alive.current &&
+    recording.current.transcribe === latest.current.transcribe &&
+    recording.current.voiceThread === latest.current.voiceThread;
+  const discard = () => {
+    if (alive.current) setVoiceNotice({ title: 'composer.voiceErrorTitle', text: t('composer.voiceChanged') });
+  };
   const finishRecording = async (): Promise<void> => {
     const current = recorder.current;
     if (!current || phase.current !== 'recording') return;
@@ -297,9 +319,10 @@ export function Composer({
     setPhase('transcribing');
     try {
       const audio = await toWav(await current.stop());
-      const send = latest.current.transcribe;
-      if (!send) return needsModel();
+      const send = recording.current.transcribe;
+      if (!send || !sameVoice()) return discard();
       const said = await send(audio);
+      if (!sameVoice()) return discard();
       if (said) setText(before => (before.trim() ? `${before.replace(/\s+$/, '')} ${said}` : said));
       else setVoiceNotice({ title: 'composer.voiceNothingTitle', text: t('composer.voiceNothing') });
     } catch (error) {
@@ -308,6 +331,7 @@ export function Composer({
         text: t('composer.voiceError', { error: (error as Error).message || String(error) }),
       });
     } finally {
+      recording.current = { transcribe: null, voiceThread: null };
       setPhase('idle');
       input.current?.focus();
     }
@@ -320,12 +344,16 @@ export function Composer({
   const startRecording = async (retried: boolean): Promise<void> => {
     if (phase.current !== 'idle') return;
     if (!latest.current.transcribe) return needsModel();
+    if (!retried)
+      recording.current = { transcribe: latest.current.transcribe, voiceThread: latest.current.voiceThread };
+    if (!sameVoice()) return discard();
     setVoiceNotice(null);
     setPhase('starting');
     const result = await Recorder.start(() => void latest.current.finish());
-    if (!alive.current) {
+    if (!sameVoice()) {
       if (result instanceof Recorder) result.cancel();
-      return;
+      if (alive.current) setPhase('idle');
+      return discard();
     }
     if (result instanceof Recorder) {
       recorder.current = result;
@@ -374,8 +402,8 @@ export function Composer({
 
   // Callbacks that outlive this render (a recording that ends by itself, the microphone page closing) use what is
   // current then.
-  const latest = useRef({ transcribe, finish: finishRecording, start: startRecording });
-  latest.current = { transcribe, finish: finishRecording, start: startRecording };
+  const latest = useRef({ transcribe, voiceThread, finish: finishRecording, start: startRecording });
+  latest.current = { transcribe, voiceThread, finish: finishRecording, start: startRecording };
   // Files go with a new message; a queued message carries text only.
   const canAttach = !!onAttach && !active && !noModel;
   // A full message takes no more files until one is removed; a drop or paste then says so.
@@ -410,9 +438,9 @@ export function Composer({
   const slash = onLaunch && !launcherClosed ? /^\/([a-z0-9-]*)$/i.exec(text) : null;
   const items = slash ? launcherItems(slash[1], shortcuts) : [];
   const pick = (item: LauncherItem) => {
+    if (onLaunch?.(item) === false) return;
     setText('');
     setSelected(0);
-    onLaunch?.(item);
   };
   return (
     <div
@@ -478,7 +506,7 @@ export function Composer({
         />
       ) : null}
       {slash ? <Launcher items={items} selected={Math.min(selected, items.length - 1)} onPick={pick} /> : null}
-      <div className="relative flex flex-col rounded-2xl border border-nb-border bg-nb-bg shadow-soft transition-colors focus-within:border-nb-accent/60 focus-within:ring-2 focus-within:ring-nb-accent/20">
+      <div className="mars-composer relative flex flex-col rounded-2xl border border-nb-border bg-nb-bg shadow-soft transition-colors focus-within:border-nb-accent/60 focus-within:ring-2 focus-within:ring-nb-accent/20">
         <textarea
           ref={input}
           id="nb-composer-input"
@@ -491,7 +519,9 @@ export function Composer({
             slash && items.length ? `nb-launcher-${Math.min(selected, items.length - 1)}` : undefined
           }
           aria-label={t('composer.placeholder')}
-          placeholder={t('composer.placeholder')}
+          placeholder={
+            mode === 'chat' ? 'Ask about this page or anything else…' : active ? 'Steer this task…' : 'Describe a task…'
+          }
           disabled={noModel}
           className="max-h-[min(50vh,400px)] min-h-20 w-full resize-none bg-transparent px-3.5 pb-1 pt-3 text-[14px] leading-relaxed placeholder:text-nb-muted/70 focus:outline-none disabled:cursor-not-allowed"
           onChange={e => {
@@ -508,6 +538,7 @@ export function Composer({
           }}
           onKeyDown={e => {
             const composing = e.nativeEvent.isComposing || e.keyCode === 229;
+            const submit = submitsComposer(e.nativeEvent);
             if (slash && items.length && !composing) {
               const current = Math.min(selected, items.length - 1);
               if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -515,7 +546,7 @@ export function Composer({
                 setSelected((current + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length);
                 return;
               }
-              if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
+              if (submit) {
                 e.preventDefault();
                 pick(items[current]);
                 return;
@@ -528,7 +559,7 @@ export function Composer({
               setLauncherClosed(true);
               return;
             }
-            if (e.key === 'Enter' && !e.shiftKey && !composing) {
+            if (submit) {
               e.preventDefault();
               // While the agent works, Enter queues the message.
               send();
@@ -542,7 +573,7 @@ export function Composer({
             }
           }}
         />
-        <div className="flex items-center gap-1.5 px-2 pb-2 max-[279px]:gap-1">
+        <div className="compose-tools flex items-center gap-1.5 px-2 pb-2 max-[279px]:gap-1">
           {onAttach ? (
             <>
               <div ref={menuRef} className="relative shrink-0">
@@ -606,6 +637,7 @@ export function Composer({
             </>
           ) : null}
           <ModeMenu
+            running={active}
             mode={mode}
             onMode={onMode}
             title={t('composer.modeShortcut', { keys: /Mac/i.test(navigator.userAgent) ? '⌘⇧P' : 'Ctrl+Shift+P' })}
@@ -666,7 +698,7 @@ export function Composer({
           ) : (
             <button
               type="button"
-              disabled={(!text.trim() && !files.length && !quotes.length) || !model}
+              disabled={noModel || (!text.trim() && !files.length && !quotes.length) || !model}
               aria-label={t('composer.send')}
               title={t('composer.send')}
               className="flex size-7 shrink-0 items-center justify-center rounded-full bg-nb-accent text-white shadow-sm transition-all hover:scale-105 hover:bg-nb-accent-strong active:scale-95 disabled:opacity-30 disabled:shadow-none disabled:hover:scale-100 disabled:hover:bg-nb-accent"

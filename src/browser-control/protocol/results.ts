@@ -31,6 +31,16 @@ export interface ActionReceipt {
   /** False when the dispatch-time guard saw no event in the target's frame. */
   reachedTarget?: boolean;
   effect: { verdict: 'changed' | 'unattributable' | 'none'; signals: string[] };
+  /** Outcome of a preflighted GET search. Never include the query or URL here. */
+  searchCheck?:
+    | 'verified'
+    | 'no-navigation'
+    | 'observation-unavailable'
+    | 'scope-changed'
+    | 'field-changed'
+    | 'destination-mismatch';
+  /** File assignment proof stays independent from a separate page expectation. */
+  fileReadback?: 'met' | 'unmet' | 'not_checked';
   postcondition?: { status: 'met' | 'unmet' | 'not_checked'; detail?: string };
   navigation?: { url: string; kind: 'new-document' | 'same-document' };
   newTab?: { tabId: number; url: string };

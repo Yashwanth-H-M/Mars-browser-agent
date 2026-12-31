@@ -235,6 +235,25 @@ async function checkOnce(ctx: ToolContext, target: ResolvedTarget, needs: Needs)
   return { point: selectedTop, localPoint: selectedPoint, chain: selectedChain, quad: again!, state };
 }
 
+/** Recheck a planned endpoint without scrolling or silently selecting a different point. */
+export async function assertDragPoint(ctx: ToolContext, target: ResolvedTarget, expected: Actionable) {
+  checkCancelled(ctx);
+  const quad = await firstQuad(ctx, target);
+  if (!quad || quad.some((v, i) => Math.abs(v - expected.quad[i]) > STABLE_TOLERANCE_PX))
+    throw new LayerError('TARGET_CHANGED', 'Drag endpoint moved. Observe both endpoints again.');
+  const { cdp } = await ctx.attach();
+  const chain = await chainToTop(cdp, target.frames, target.frame, expected.localPoint, root =>
+    ctx.tab().probe!.callGlobal(root, 'viewport'),
+  );
+  const top = chain[chain.length - 1].point;
+  if (
+    Math.abs(top.x - expected.point.x) > STABLE_TOLERANCE_PX ||
+    Math.abs(top.y - expected.point.y) > STABLE_TOLERANCE_PX
+  )
+    throw new LayerError('TARGET_CHANGED', 'Drag frame moved. Observe both endpoints again.');
+  await hitTest(ctx, target, expected.localPoint, chain);
+}
+
 /** The receives-events check: in the target's session, then at every process boundary up to the top. */
 async function hitTest(
   ctx: ToolContext,

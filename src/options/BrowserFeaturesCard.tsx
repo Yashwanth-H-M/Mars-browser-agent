@@ -1,11 +1,9 @@
-// Additional browser permissions: Chrome permissions Nanobrowser asks for only when the user allows them (tab groups, notifications,
-// saving files). Settings → Permissions lists each with a green check once allowed, as the Microphone card does; the
-// welcome page's tips show one row. Allow asks Chrome for all of them in one dialog, from the click.
+import { useState } from 'react';
 import { Button } from '@src/ui/components';
 import { t } from '@src/ui/i18n';
 import type { MessageKey } from '@src/ui/i18n';
 import { CheckIcon } from '@src/ui/icons';
-import { allGranted, requestOptionalPermissions, useGrantedPermissions } from '@src/ui/optional-permissions';
+import { requestOptionalPermissions, useGrantedPermissions } from '@src/ui/optional-permissions';
 import type { GrantedPermissions } from '@src/ui/optional-permissions';
 import { SettingsCard, SettingsRow } from './SettingsCard';
 
@@ -15,7 +13,7 @@ const FEATURES: Array<{ label: MessageKey; hint: MessageKey; allowed: (g: Grante
   {
     label: 'perm.features.files',
     hint: 'perm.features.filesHint',
-    allowed: g => g.downloads && g['downloads.open'],
+    allowed: g => g.downloads,
   },
 ];
 
@@ -36,48 +34,35 @@ function Mark({ allowed }: { allowed: boolean }) {
   );
 }
 
-function AllowButton() {
-  return (
-    // The request comes first in the click: Chrome takes it only while the click lasts.
-    <Button onClick={() => void requestOptionalPermissions()}>{t('perm.features.allow')}</Button>
-  );
-}
-
-/** Settings → Permissions: each feature with its check, and Allow while any is missing. */
+const permissions = [['tabGroups'], ['notifications'], ['downloads']] as const;
 export function BrowserFeaturesCard() {
   const granted = useGrantedPermissions();
+  const [refused, setRefused] = useState<number | null>(null);
   return (
-    <SettingsCard
-      title={t('perm.features.title')}
-      description={t('perm.features.cardHint')}
-      className="flex flex-col gap-5">
-      {FEATURES.map(f => (
-        <SettingsRow
-          key={f.label}
-          label={t(f.label)}
-          description={t(f.hint)}
-          icon={<Mark allowed={!!granted && f.allowed(granted)} />}
-        />
-      ))}
-      {granted && !allGranted(granted) ? (
-        <div className="flex justify-end">
-          <AllowButton />
-        </div>
-      ) : null}
+    <SettingsCard className="flex flex-col gap-5">
+      {FEATURES.map((f, i) => {
+        const yes = !!granted && f.allowed(granted);
+        return (
+          <SettingsRow
+            key={f.label}
+            label={i === 2 ? 'Save files' : t(f.label)}
+            description={i === 2 ? 'Save files you review. Opening a download asks separately.' : t(f.hint)}
+            icon={<Mark allowed={yes} />}>
+            {yes ? (
+              <span className="connected-label">{t('perm.features.allowed')}</span>
+            ) : (
+              <Button
+                disabled={!granted}
+                onClick={() => void requestOptionalPermissions(permissions[i]).then(ok => setRefused(ok ? null : i))}>
+                {refused === i ? 'Try again' : 'Allow'}
+              </Button>
+            )}
+          </SettingsRow>
+        );
+      })}
+      {refused !== null && !granted?.[permissions[refused][0]] && (
+        <p role="status">Access was not granted. You can continue or try again in Settings.</p>
+      )}
     </SettingsCard>
-  );
-}
-
-/** The welcome page's row: the same words and Allow, or a green check once all are allowed. */
-export function BrowserFeaturesRow() {
-  const granted = useGrantedPermissions();
-  const done = allGranted(granted);
-  return (
-    <SettingsRow
-      label={t('perm.features.title')}
-      description={t('perm.features.welcomeHint')}
-      icon={done ? <Mark allowed /> : undefined}>
-      {granted && !done ? <AllowButton /> : null}
-    </SettingsRow>
   );
 }

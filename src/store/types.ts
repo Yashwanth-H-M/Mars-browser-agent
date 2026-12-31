@@ -2,7 +2,7 @@
 import type { ReasoningEffort, WireEffort } from '../llm/catalogue';
 import type { ProviderKind } from '../llm/providers';
 
-export type PermissionMode = 'ask' | 'auto';
+export type PermissionMode = 'ask' | 'auto' | 'chat';
 
 /** Custom instructions: at most this many characters reach the system prompt. */
 export const CUSTOM_INSTRUCTIONS_MAX = 1500;
@@ -10,6 +10,8 @@ export const CUSTOM_INSTRUCTIONS_MAX = 1500;
 export interface ModelRef {
   providerId: string;
   model: string;
+  /** Selected profile, provider type and URL. Required for live use, absent in legacy preferences. Never a key. */
+  destination?: string;
 }
 
 /**
@@ -176,6 +178,8 @@ export interface Conversation {
   status: RunStatus;
 }
 
+export type ToolCheckpoint = Pick<RunRecord, 'runId' | 'turns' | 'debt' | 'guards' | 'progress'>;
+
 export interface QueuedMessage {
   id: string;
   text: string;
@@ -212,6 +216,29 @@ export interface PendingPrompt {
   answers?: { toolCallId: string; partialResult: unknown };
 }
 
+/** References to existing instructions and receipt evidence, without copying user or page text. */
+export interface GoalProgress {
+  version: 1;
+  goalId: string | null;
+  correctionId?: string;
+  /** Minimum evidence still missing for explicit interactions. Never confers authority. */
+  drawingTab?: number;
+  /** User-named price sources. Keep only normalized intent and matched amounts across turns. */
+  comparison?: { item: string; sources: Array<{ name: string; price?: string }> };
+  needed?: Array<'double-click' | 'right-click' | 'drawing' | 'visual check'>;
+  /** null when the user has not selected a fixed limit. */
+  remaining: number | null;
+  /** Adaptive window since a verified step or newly observed task evidence. */
+  idleRemaining?: number;
+  /** Bounded fingerprints for detecting repeated observations across resumes. */
+  observationKeys?: string[];
+  acted: boolean;
+  verified: number;
+  pending: number;
+  lastProof?: { actionId: string; evidenceId: string; tabId: number; rev?: number };
+  sources: Array<{ callId: string; tabId: number; rev: number }>;
+}
+
 /** The run record, one per conversation: its latest run. */
 export interface RunRecord {
   conversationId: string;
@@ -224,6 +251,7 @@ export interface RunRecord {
   steering: QueuedMessage[];
   turns: number;
   usage: Usage;
+  progress?: GoalProgress;
   debt: DebtItem[];
   guards: GuardState;
   /** The session's tabs, to rebuild the layer session. */
@@ -231,6 +259,13 @@ export interface RunRecord {
   pendingPrompt?: PendingPrompt;
   /** The run's model as the usage counts name it, kept so a run a restart ends still counts its model's outcome. */
   model?: RunModel;
+  /** Recorded for this run, independent of later edits to Settings. */
+  diagnostics?: {
+    mode: PermissionMode;
+    version?: string;
+    turnCap?: number | null;
+    cause?: 'guard_errors' | 'guard_no_effect' | 'context' | 'provider' | 'cut';
+  };
   startedAt: string;
   updatedAt: string;
 }

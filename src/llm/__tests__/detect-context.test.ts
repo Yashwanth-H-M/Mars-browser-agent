@@ -28,7 +28,7 @@ describe('context detection', () => {
     ).toBe(16384);
     expect(
       await detectContext(
-        { kind: 'ollama', modelName: 'm', baseUrl: 'http://box:11434/v1' },
+        { kind: 'ollama', modelName: 'm', baseUrl: 'http://localhost:11434/v1' },
         server({ '/api/ps': { models: [] }, '/api/show': { model_info: { 'qwen3.context_length': 40960 } } }),
       ),
     ).toBe(40960);

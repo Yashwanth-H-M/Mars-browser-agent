@@ -100,20 +100,34 @@ export function GeneralSection() {
       <h2 className="sr-only">{t('settings.nav.general')}</h2>
       <SettingsCard title={t('general.agent')} className="flex flex-col gap-6">
         <ModeSelect />
-        <SettingsRow label={t('agent.turnCap')} description={t('agent.turnCapHint')}>
-          <Input
-            aria-label={t('agent.turnCap')}
-            type="number"
-            min={5}
-            max={500}
-            className="w-24"
-            value={settings.turnCap}
+        <SettingsRow label={t('agent.adaptive')} description={t('agent.adaptiveHint')}>
+          <Select
+            aria-label={t('agent.adaptive')}
+            value={settings.adaptiveTurns ? 'none' : 'custom'}
             onChange={e => {
-              const n = Math.round(Number(e.target.value));
-              if (Number.isFinite(n) && n >= 1) void settingsStorage.set(s => ({ ...s, turnCap: Math.min(500, n) }));
-            }}
-          />
+              const adaptiveTurns = e.target.value === 'none';
+              void settingsStorage.set(s => ({ ...s, adaptiveTurns }));
+            }}>
+            <option value="none">{t('agent.none')}</option>
+            <option value="custom">{t('agent.custom')}</option>
+          </Select>
         </SettingsRow>
+        {!settings.adaptiveTurns && (
+          <SettingsRow label={t('agent.turnCap')} description={t('agent.turnCapHint')}>
+            <Input
+              aria-label={t('agent.turnCap')}
+              type="number"
+              min={1}
+              max={500}
+              className="w-24"
+              value={settings.turnCap}
+              onChange={e => {
+                const n = Math.round(Number(e.target.value));
+                if (Number.isFinite(n) && n >= 1) void settingsStorage.set(s => ({ ...s, turnCap: Math.min(500, n) }));
+              }}
+            />
+          </SettingsRow>
+        )}
       </SettingsCard>
       <SettingsCard title={t('general.language')} className="flex flex-col gap-6">
         <UiLanguageRow />

@@ -8,7 +8,7 @@
 // key that activates on release is judged before it is sent.
 import { LayerError } from '../../protocol/errors';
 import type { GuardReport, GuardStep } from '../../probe';
-import type { ToolContext } from '../controller';
+import { checkCancelled, type ToolContext } from '../controller';
 import type { FrameRecord, PagePort } from '../ports';
 import type { DialogInfo } from './pointer';
 import { watchDialog } from './pointer';
@@ -117,9 +117,15 @@ export class KeyGuard {
    * opened: the page is blocked, so nothing more can be sent or checked.
    */
   async unit(send: () => Promise<void>): Promise<DialogInfo | undefined> {
+    this.checkStop();
     await this.#check(false);
+    this.checkStop();
     this.#sent++;
     return this.#race(send);
+  }
+
+  private checkStop(): void {
+    checkCancelled(this.ctx, this.options.delivered || this.#sent > 0);
   }
 
   /**
@@ -128,6 +134,7 @@ export class KeyGuard {
    */
   async release(send: () => Promise<void>): Promise<DialogInfo | undefined> {
     if (this.#dialog) return this.#dialog;
+    this.checkStop();
     return this.#race(send);
   }
 
@@ -157,6 +164,7 @@ export class KeyGuard {
    * last key submitted a form), the check cannot be read; the guards were armed when the key was sent.
    */
   async finish(): Promise<void> {
+    this.checkStop();
     if (this.#dialog) return;
     const probe = this.ctx.tab().probe!;
     try {
@@ -173,6 +181,7 @@ export class KeyGuard {
         ),
       ),
     );
+    this.checkStop();
     const hit = reports.find(r => r?.report.verdict === 'cancelled');
     if (hit)
       this.#fail(
@@ -219,9 +228,13 @@ export class KeyPresser {
 
   async up(key: string): Promise<DialogInfo | undefined> {
     if (this.guard.dialog) return this.guard.dialog;
+    checkCancelled(this.ctx, true);
     if (releaseActivates(key)) await this.judgeRelease?.(key);
-    const dialog = await this.guard.release(() => this.port.keyUp(key));
-    this.#down = this.#down.filter(k => k !== key);
+    const dialog = await this.guard.release(() => {
+      // Once issued, an uncertain release must not be retried by releaseAll.
+      this.#down = this.#down.filter(k => k !== key);
+      return this.port.keyUp(key);
+    });
     if (dialog) this.#releaseLater();
     return dialog;
   }
@@ -270,6 +283,10 @@ export class KeyPresser {
     let note: string | undefined;
     for (const key of keys) {
       const up = () => this.port.keyUp(key);
+      if (this.ctx.signal?.aborted) {
+        await sendWithheld(this.ctx.tab(), 'text', up).catch(() => false);
+        continue;
+      }
       if (!releaseActivates(key)) {
         await up().catch(() => undefined);
         continue;
@@ -277,6 +294,7 @@ export class KeyPresser {
       if (judged) {
         try {
           await this.judgeRelease?.(key);
+          checkCancelled(this.ctx, true);
           await up().catch(() => undefined);
           continue;
         } catch (error) {

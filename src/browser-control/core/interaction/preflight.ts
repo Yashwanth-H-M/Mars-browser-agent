@@ -5,6 +5,7 @@ import type { NavigationTarget } from '../../probe';
 import type { ToolContext } from '../controller';
 import type { FrameRecord } from '../ports';
 import { quote } from '../text';
+import { checkFrameScope } from '../url-policy';
 
 export async function preflightNavigation(
   ctx: ToolContext,
@@ -43,6 +44,7 @@ export async function focusedElement(
 ): Promise<{ frame: FrameRecord; objectId: string; backendNodeId: number } | null> {
   const attachment = await ctx.attach();
   const frames = [...(await attachment.topology.frames())].sort((a, b) => b.depth - a.depth);
+  checkFrameScope(frames, ctx.session?.urlPolicy?.blocked);
   for (const frame of frames) {
     const found = await ctx
       .tab()

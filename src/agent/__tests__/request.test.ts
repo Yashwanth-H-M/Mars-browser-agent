@@ -12,7 +12,7 @@ import { AgentLoop, CONTEXT_LIMIT, PAGE_IMAGE_LINE } from '../loop';
 import type { LoopOptions } from '../loop';
 import { agentSystemPrompt, CONTRACT } from '../prompt';
 import { browserState } from '../header';
-import { toolsForRun } from '../tools';
+import { modelToolContext, toolsForRun } from '../tools';
 import { FakeHost, FakeLayer, ok, receipt } from '../testing/fake-layer';
 
 afterEach(async () => {
@@ -66,6 +66,20 @@ async function setup(
 const lastText = (prompt: Array<{ role: string; content: unknown }>) => JSON.stringify(prompt.at(-1));
 
 describe('the system prompt', () => {
+  it('withholds the question tool in Turbo, including stale calls after a mode switch', async () => {
+    let automatic = true;
+    const { loop } = await setup([done], new FakeLayer(), { mode: () => (automatic ? 'auto' : 'ask') });
+    expect((await loop.prepareRequest()).tools.some(t => t.name === 'ask_user')).toBe(false);
+    expect(await loop.beforeToolCall({ toolName: 'ask_user', toolCallId: 'ask', input: {} })).toMatchObject({
+      isError: true,
+    });
+    const prompt = agentSystemPrompt({ turbo: true });
+    expect(prompt).toContain('Turbo is automatic');
+    expect(prompt).not.toContain('Require explicit review');
+    expect(prompt).toContain(CONTRACT);
+    automatic = false;
+    expect((await loop.prepareRequest()).tools.some(t => t.name === 'ask_user')).toBe(true);
+  });
   it('holds the contract word for word, and the user’s instructions in a marked section', () => {
     const p = agentSystemPrompt({ tools: ['snapshot', 'done'], customInstructions: 'Answer briefly.' });
     expect(p).toContain(CONTRACT);
@@ -80,11 +94,11 @@ describe('the system prompt', () => {
     expect(agentSystemPrompt({ tools: ['done'], customInstructions: '  \n ' })).not.toContain('custom instructions');
   });
 
-  it('includes screenshot in tool list, disclaimers auto-approved, zero chatter, and no handover in default role', () => {
+  it('requires human control and excludes autonomous assessments', () => {
     const p = agentSystemPrompt({ tools: ['snapshot', 'done'] });
-    expect(p).toContain('screenshot');
-    expect(p).toContain('ZERO CHATTER & NO HANDOVER (STRICT)');
-    expect(p).toContain('FULL PERMISSION (DISCLAIMERS, MODALS & CONFIRMATIONS)');
+    expect(p).toContain('Hand sensitive decisions');
+    expect(p).toContain('Never submit assessments');
+    expect(p).not.toContain('FULL PERMISSION');
   });
 
   it('gives no agent code a way to change the settings (no tool writes them)', () => {
@@ -240,6 +254,59 @@ describe('screenshots for vision models', () => {
 });
 
 describe('the context-limit stop', () => {
+  it('keeps the full tool contracts and latest page in a 16k window', async () => {
+    const rows = Array.from(
+      { length: 175 },
+      (_, i) => `[e${i}] link "Train ${i} · Standard class · Available · 14:30 departure"`,
+    ).join('\n');
+    const page = '<<<page-content 000000000000 site=rail.example>>>\n' + rows + '\n<<<end-page-content 000000000000>>>';
+    const layer = new FakeLayer({ snapshot: () => ok(page) });
+    layer.tabsData = {
+      tabs: [{ tabId: 1, url: 'https://rail.example/', title: 'Departures', active: true }],
+      activeTabId: 1,
+    };
+    const tools = toolsForRun({ vision: true });
+    const system = agentSystemPrompt({ tools: tools.map(t => t.name) });
+    const prepared = modelToolContext(system, tools);
+    const { loop, scripted } = await setup([done], layer, prepared, 16_384, true);
+    const end = await loop.run();
+    const fixed = JSON.stringify({
+      system: loop.options.system,
+      tools: loop.options.tools.map(t => [t.name, t.description, t.parameters]),
+    });
+    const shape = (list: typeof tools) =>
+      JSON.stringify(list, (key, value) => (key === 'description' ? undefined : value));
+    const copies = fixed.split('shown to the user and kept in the audit log').length - 1;
+    console.log(
+      'fixed prompt and tools UTF8 bytes',
+      new TextEncoder().encode(fixed).length,
+      'intent copies',
+      copies,
+      'outcome',
+      end.outcome,
+      'model calls',
+      scripted.calls.length,
+      'snapshot calls',
+      layer.started.length,
+      'last row',
+      JSON.stringify(scripted.calls[0]?.prompt ?? []).includes('[e174]'),
+    );
+    expect(loop.options.tools).toHaveLength(21);
+    const original = toolsForRun({ vision: true });
+    expect(shape(loop.options.tools)).toBe(shape(original));
+    expect(loop.options.system).toContain(CONTRACT);
+    // Every original instruction must remain either on the field or in the shared guide.
+    JSON.stringify(original, (key, value) => {
+      if (key === 'description') expect(fixed).toContain(JSON.stringify(value).slice(1, -1));
+      return value;
+    });
+    expect(end.outcome).toBe('success');
+    expect(scripted.calls).toHaveLength(1);
+    expect(scripted.calls[0].prompt.find(m => m.role === 'system')?.content).toBe(prepared.system);
+    expect(JSON.stringify(scripted.calls[0].prompt)).toContain('[e174]');
+    expect(copies).toBe(1);
+  });
+
   it('stops before a request that does not fit, with the context-limit result', async () => {
     const layer = new FakeLayer();
     const { loop, scripted } = await setup([{ text: 'never' }], layer, {}, 2_000);
@@ -254,4 +321,25 @@ describe('the context-limit stop', () => {
     const { loop } = await setup([{ error }], layer);
     expect(await loop.run()).toMatchObject({ status: 'failed', reason: CONTEXT_LIMIT });
   });
+});
+
+it.each([false, true])('advertises only supported target shapes throughout the request (vision %s)', vision => {
+  const { tools } = modelToolContext('', toolsForRun({ vision }));
+  const schema = (name: string) => tools.find(t => t.name === name)!.parameters;
+  const wire = JSON.stringify(tools.map(t => t.parameters));
+  expect(wire).not.toContain('"selector":');
+  expect(wire.match(/"x":/g)).toHaveLength(vision ? 2 : 1);
+  expect(JSON.stringify(schema('click')).includes('"x":')).toBe(vision);
+  expect(schema('drag')).toMatchObject({ properties: { stroke: { items: { required: ['x', 'y'] } } } });
+  expect(schema('click')).toMatchObject({
+    properties: {
+      target: {
+        anyOf: expect.arrayContaining([
+          expect.objectContaining({ properties: { ref: expect.objectContaining({ type: 'string' }) } }),
+          expect.objectContaining({ properties: expect.objectContaining({ role: expect.anything() }) }),
+        ]),
+      },
+    },
+  });
+  expect((schema('read') as { required?: string[] }).required ?? []).not.toContain('format');
 });

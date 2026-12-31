@@ -275,7 +275,16 @@ export function enrichFrame(
       existing.name = 'Code Editor';
     }
 
-    if (existing?.actionable) {
+    const parent = doc.byIndex[node.parent];
+    // Drawing surfaces can live inside a focusable panel. The panel is not the tool or the swatch.
+    const paint =
+      ((node.tag === 'div' && /(?:^|\s)(?:tool|color-button)(?:\s|$)/.test(cls)) ||
+        (node.tag === 'canvas' && (parent?.attrs.class ?? '').split(/\s+/).includes('canvas-area'))) &&
+      isRendered(node)
+        ? layoutSignal(node, parent, doc)
+        : null;
+    const paintControl = paint === 'paint-tool' || paint === 'paint-color' || paint === 'canvas';
+    if (existing?.actionable && !paintControl) {
       if (!existing.name) {
         const candidate = findActionableNameOrTooltip(doc, node);
         if (candidate) existing.name = candidate;
@@ -283,10 +292,9 @@ export function enrichFrame(
       continue;
     }
     if (!isRendered(node)) continue;
-    const parent = doc.byIndex[node.parent];
-    const signal = layoutSignal(node, parent, doc);
+    const signal = paint ?? layoutSignal(node, parent, doc);
     if (!signal) continue;
-    if (insideActionable(node) && !isNativeControl(node) && !existing?.name && !isEditor) continue;
+    if (!paintControl && insideActionable(node) && !isNativeControl(node) && !existing?.name && !isEditor) continue;
 
     // Prune out large layout containers (divs, sections, headers, banners) that are not atomic controls
     const isContainerTag = [
@@ -320,19 +328,24 @@ export function enrichFrame(
     }
 
     const digest = doc.digest(node.index);
-    const name = isEditor
-      ? 'Code Editor'
-      : isRadioOrCheck && findOptionLabel(doc, node)
-        ? findOptionLabel(doc, node)!
-        : holdsValue(node)
-          ? node.attrs['aria-label'] ||
-            labelsOf(doc, node)
-              .map(l => doc.text(l.index))
-              .join(' ')
-              .trim() ||
-            node.attrs.title ||
-            ''
-          : doc.text(node.index) || node.attrs['aria-label'] || node.attrs.title || '';
+    const name =
+      signal === 'paint-color'
+        ? node.attrs['data-color']
+        : signal === 'paint-tool'
+          ? node.attrs.title
+          : isEditor
+            ? 'Code Editor'
+            : isRadioOrCheck && findOptionLabel(doc, node)
+              ? findOptionLabel(doc, node)!
+              : holdsValue(node)
+                ? node.attrs['aria-label'] ||
+                  labelsOf(doc, node)
+                    .map(l => doc.text(l.index))
+                    .join(' ')
+                    .trim() ||
+                  node.attrs.title ||
+                  ''
+                : doc.text(node.index) || node.attrs['aria-label'] || node.attrs.title || '';
 
     const isForfeit = (n: LayoutNode): boolean => {
       for (let p: LayoutNode | undefined = n; p; p = doc.byIndex[p.parent]) {
@@ -352,6 +365,11 @@ export function enrichFrame(
       existing.actionable = true;
       existing.layout = { tag: node.tag, digest, names: nameSources(doc, node) };
       existing.name = isEditor ? 'Code Editor' : existing.name || name;
+      if (paintControl) {
+        existing.role = paint;
+        existing.name = name;
+      }
+      if (signal === 'canvas') existing.role = 'canvas';
       if (isEditor) existing.role = 'textbox';
     } else {
       splice(node, {

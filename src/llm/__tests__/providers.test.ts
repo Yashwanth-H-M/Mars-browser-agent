@@ -114,10 +114,10 @@ describe('providers', () => {
     const r = await capture({
       kind: 'openai-compatible',
       modelName: 'm',
-      baseUrl: 'http://10.0.0.2:8000/v1/',
+      baseUrl: 'https://server.test:8000/v1/',
       apiKey: 'x',
     });
-    expect(r.url).toBe('http://10.0.0.2:8000/v1/chat/completions');
+    expect(r.url).toBe('https://server.test:8000/v1/chat/completions');
   });
 
   it('OpenRouter sends its headers', async () => {
@@ -130,7 +130,7 @@ describe('providers', () => {
 describe('helpers', () => {
   it('builds local server base URLs', () => {
     expect(openAICompatibleBaseUrl('ollama')).toBe('http://localhost:11434/v1');
-    expect(openAICompatibleBaseUrl('ollama', 'http://box:11434/')).toBe('http://box:11434/v1');
+    expect(openAICompatibleBaseUrl('ollama', 'http://localhost:11434/')).toBe('http://localhost:11434/v1');
     expect(openAICompatibleBaseUrl('lmstudio', 'http://localhost:1234/v1')).toBe('http://localhost:1234/v1');
   });
 

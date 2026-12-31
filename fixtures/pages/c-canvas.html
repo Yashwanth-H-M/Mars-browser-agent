@@ -1,0 +1,52 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Local drawing pad</title>
+<style>
+  body {font: 16px system-ui; max-width: 640px; margin: 3rem auto; background: #fafafa}
+  canvas {display:block; width:100%; height:auto; touch-action:none; cursor:crosshair; outline:1px solid #444}
+  section {position:relative; margin: 1rem 0}
+  #cover {position:absolute; left:26%; top:60%; width:15%; height:25%; background:#777}
+</style>
+<h1>Local drawing pad</h1>
+<div id="palette"></div>
+<section><canvas width="640" height="400" aria-label="Sketch pad"></canvas><div hidden id="cover">Obstacle</div></section>
+<output>0 strokes</output>
+<label><input type="checkbox"> Cover part of the pad</label>
+<script>
+  const pad = document.querySelector('canvas');
+  const pen = pad.getContext('2d');
+  pen.fillStyle = '#b8e0fa';
+  pen.fillRect(0,0,640,400);
+  pen.lineCap = pen.lineJoin = 'round';
+  for (const [name, color] of Object.entries({Water:'#1363ad', Hull:'#8b4513', Mast:'#332011', White:'#fff', Sun:'#ffc400'})) {
+    const button = document.createElement('button');
+    button.textContent = name;
+    button.onclick = () => {
+      pen.strokeStyle = color;
+      pen.lineWidth = name === 'Water' ? 28 : 7;
+      for(const b of document.querySelectorAll('button')) b.setAttribute('aria-pressed',String(b === button));
+    };
+    document.querySelector('#palette').append(button);
+  }
+  document.querySelector('button').click();
+  document.querySelector('input').onchange = e => document.querySelector('#cover').hidden = !e.target.checked;
+  let strokes=0, drawing=false;
+  const point = e => [e.offsetX * pad.width / pad.clientWidth,e.offsetY * pad.height / pad.clientHeight];
+  pad.onpointerdown = e => {
+    if (e.button !== 0) return;
+    drawing=true;
+    pad.setPointerCapture(e.pointerId);
+    pen.beginPath();
+    pen.moveTo(...point(e));
+  };
+  pad.onpointermove = e => {
+    if (!drawing || !(e.buttons & 1)) return;
+    pen.lineTo(...point(e));
+    pen.stroke();
+  };
+  pad.onpointerup = () => {
+    if(drawing) document.querySelector('output').textContent = ++strokes + ' strokes';
+    drawing=false;
+  };
+  pad.onlostpointercapture = () => drawing = false;
+</script>

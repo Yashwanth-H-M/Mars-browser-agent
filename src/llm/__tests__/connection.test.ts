@@ -49,7 +49,10 @@ describe('testConnection', () => {
     const fetch = vi.fn(async () =>
       sse([chunk({ role: 'assistant', content: '' }), chunk({}, 'length')]),
     ) as unknown as typeof globalThis.fetch;
-    const r = await testConnection({ kind: 'openai-compatible', modelName: 'm', baseUrl: 'http://x/v1' }, { fetch });
+    const r = await testConnection(
+      { kind: 'openai-compatible', modelName: 'm', baseUrl: 'http://localhost/v1' },
+      { fetch },
+    );
     expect(r).toMatchObject({ ok: false, toolCalling: false, error: CUT_SHORT });
   });
 
@@ -63,7 +66,7 @@ describe('testConnection', () => {
 describe('the probes', () => {
   const refuse = (what: string) => new Response(JSON.stringify({ error: { message: what } }), { status: 400 });
   const plain = () => sse([chunk({ role: 'assistant', content: 'ok' }), chunk({}, 'stop')]);
-  const spec = { kind: 'openai-compatible' as const, modelName: 'm', baseUrl: 'http://x/v1' };
+  const spec = { kind: 'openai-compatible' as const, modelName: 'm', baseUrl: 'http://localhost/v1' };
 
   /** Answers the tool probe with a tool call and every later probe with `answer`. */
   function probe(answer: (body: Record<string, unknown>) => Response) {
@@ -178,13 +181,16 @@ describe('listModels', () => {
     await expect(listModels({ kind: 'ollama' }, fetch)).rejects.toMatchObject({ originRefused: true });
   });
 
-  it("throws with the status and the provider's own reason", async () => {
+  it('reports authentication failure without echoing provider text', async () => {
     const fetch = vi.fn(
-      async () => new Response(JSON.stringify({ error: { message: 'Incorrect API key provided' } }), { status: 401 }),
+      async () =>
+        new Response(JSON.stringify({ error: { message: 'Incorrect API key provided MARKER_private' } }), {
+          status: 401,
+        }),
     ) as unknown as typeof globalThis.fetch;
     await expect(listModels({ kind: 'openai', apiKey: 'wrong' }, fetch)).rejects.toMatchObject({
       status: 401,
-      message: '401 Incorrect API key provided',
+      message: '401 Authentication failed. Check your session key.',
       originRefused: false,
     });
   });

@@ -1,3 +1,4 @@
+import { keySlot } from '@src/store/settings';
 // Settings → Providers → Voice input: the voice model that turns a recording into text, offered for each OpenAI or
 // Gemini provider with a key, and the language spoken. The microphone's status is in Settings → Permissions. Voice
 // input uses a provider's model, so its card sits with them.
@@ -20,7 +21,7 @@ export function VoiceCard() {
   const keys = useStorage(keysStorage, EMPTY_KEYS);
 
   const choices = providers
-    .filter(p => keys[p.id]?.trim())
+    .filter(p => keys[keySlot(p)]?.trim())
     .flatMap(p =>
       voiceModelsFor(p.kind).map(m => ({ value: `${p.id}\u0000${m.id}`, label: `${p.name} · ${m.label}` })),
     );

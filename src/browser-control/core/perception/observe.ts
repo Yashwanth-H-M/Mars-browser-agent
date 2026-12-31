@@ -109,7 +109,7 @@ export function buildObservation(capture: Capture, registry: RefRegistry, option
       node.layout ? 'layout' : 'ax',
       node.layout
         ? {
-            role: node.rawRole,
+            role: ['canvas', 'paint-color', 'paint-tool'].includes(node.role) ? node.role : node.rawRole,
             name: node.name,
             tag: node.layout.tag,
             text: node.layout.digest,

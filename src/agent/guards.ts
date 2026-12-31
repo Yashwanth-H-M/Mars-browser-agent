@@ -84,3 +84,57 @@ export class Guards {
     return {};
   }
 }
+
+// An observation may buy time to investigate. It never verifies a result or
+// clears a write. Keep only a bounded digest, not the user's terms or page text.
+const generic =
+  /^(?:the|and|for|with|from|that|this|these|then|about|please|current|page|site|website|tabs?|open|look|find|show|check|read|search|report|summari[sz]e|compare|click|verify|task|result[s]?|using|into|them|give|tell|what|where|how|get|information|details)$/;
+export function goalTerms(text: string): Set<string> {
+  return new Set(
+    (
+      text
+        .slice(0, 4000)
+        .toLowerCase()
+        .replace(/https?:\/\/\S+/g, '')
+        .match(/\p{L}{3,}/gu) ?? []
+    ).filter(w => !generic.test(w)),
+  );
+}
+
+export async function observationKey(
+  tool: string,
+  r: Result,
+  tabId: number,
+  terms: Set<string>,
+): Promise<string | undefined> {
+  if (!terms.size || tabId < 0 || !r.ok || r.error || r.pageError || r.pending?.length) return;
+  let body: string;
+  if (tool === 'read') {
+    const data = r.data as { content?: string; readSource?: { tabId: number; url: string } } | undefined;
+    if (data?.readSource?.tabId !== tabId || !/^https?:\/\//i.test(data.readSource.url) || !data.content) return;
+    body = data.content;
+  } else if (
+    tool === 'snapshot' &&
+    r.page?.tabId === tabId &&
+    /^https?:\/\//i.test(r.page.url) &&
+    r.page.changed === 'full' &&
+    r.page.snapshot
+  ) {
+    // Only the visible node names. Ignore the header, changing refs, input
+    // values, viewport, timestamps, URL and revision metadata.
+    body = r.page.snapshot
+      .split('\n')
+      .slice(1)
+      .map(line => /^\s*(?:\[\w+\]\s*)?[\w-]+ "([^"]+)"/.exec(line)?.[1] ?? '')
+      .join('\n');
+  } else return;
+  const relevant = new Set<string>();
+  for (const line of body.slice(0, 6000).split('\n')) {
+    const words = goalTerms(line);
+    if ([...words].some(w => terms.has(w)) && [...words].some(w => !terms.has(w)))
+      for (const w of words) relevant.add(w);
+  }
+  if (!relevant.size) return;
+  const bytes = new TextEncoder().encode([...relevant].sort().join(' '));
+  return btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))));
+}

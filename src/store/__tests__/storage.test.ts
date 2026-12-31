@@ -36,20 +36,20 @@ describe('createStorage', () => {
   it('merges stored settings over the defaults', () => {
     expect(mergeSettings(undefined)).toEqual(DEFAULT_SETTINGS);
     expect(mergeSettings({ turnCap: 7 }).turnCap).toBe(7);
-    expect(mergeSettings({ turnCap: 7 }).defaultMode).toBe('auto');
+    expect(mergeSettings({ turnCap: 7 }).defaultMode).toBe('ask');
   });
 
-  it('has 5 built-in presets with non-empty prompts in DEFAULT_PROMPT_PRESETS', () => {
-    expect(DEFAULT_PROMPT_PRESETS).toHaveLength(5);
+  it('has neutral defaults with non-empty prompts in DEFAULT_PROMPT_PRESETS', () => {
+    expect(DEFAULT_PROMPT_PRESETS).toHaveLength(1);
     const ids = DEFAULT_PROMPT_PRESETS.map(p => p.id);
-    expect(ids).toEqual(['default', 'mcq-specialist', 'coding-specialist', 'detailed-coding-mcq', 'general-web']);
+    expect(ids).toEqual(['default']);
     for (const preset of DEFAULT_PROMPT_PRESETS) {
       expect(preset.prompt.trim().length).toBeGreaterThan(0);
       expect(preset.isBuiltIn).toBe(true);
     }
   });
 
-  it('syncs all 5 built-in presets and preserves custom user presets in mergeSettings', () => {
+  it('syncs the built-in prompt and preserves custom user presets in mergeSettings', () => {
     const legacyStored = {
       customPrompts: [
         { id: 'default', name: 'Old Default', prompt: '', isBuiltIn: true },
@@ -57,14 +57,14 @@ describe('createStorage', () => {
       ],
     };
     const merged = mergeSettings(legacyStored);
-    expect(merged.customPrompts).toHaveLength(6);
+    expect(merged.customPrompts).toHaveLength(2);
     const defaultPreset = merged.customPrompts.find(p => p.id === 'default');
-    expect(defaultPreset?.name).toBe('Default Hybrid (Fast & Compact)');
+    expect(defaultPreset?.name).toBe('General');
     expect(defaultPreset?.prompt).toBe(DEFAULT_PROMPT_PRESETS[0].prompt);
-    expect(merged.customPrompts.find(p => p.id === 'coding-specialist')).toBeDefined();
-    expect(merged.customPrompts.find(p => p.id === 'mcq-specialist')).toBeDefined();
-    expect(merged.customPrompts.find(p => p.id === 'detailed-coding-mcq')).toBeDefined();
-    expect(merged.customPrompts.find(p => p.id === 'general-web')).toBeDefined();
+    expect(merged.customPrompts.find(p => p.id === 'coding-specialist')).toBeUndefined();
+    expect(merged.customPrompts.find(p => p.id === 'mcq-specialist')).toBeUndefined();
+    expect(merged.customPrompts.find(p => p.id === 'detailed-coding-mcq')).toBeUndefined();
+    expect(merged.customPrompts.find(p => p.id === 'general-web')).toBeUndefined();
     const userPreset = merged.customPrompts.find(p => p.id === 'user-custom-1');
     expect(userPreset).toEqual({
       id: 'user-custom-1',
@@ -79,8 +79,8 @@ describe('decideWrite: the mode and the site rule', () => {
   it.each([
     ['ask', undefined, 'ask'],
     ['auto', undefined, 'run'],
-    ['ask', 'allow', 'run'],
-    ['auto', 'allow', 'run'],
+    ['ask', 'allow', 'ask'],
+    ['auto', 'allow', 'ask'],
     ['ask', 'ask', 'ask'],
     ['auto', 'ask', 'ask'],
   ] as const)('mode %s, rule %s → %s', async (mode, rule, expected) => {

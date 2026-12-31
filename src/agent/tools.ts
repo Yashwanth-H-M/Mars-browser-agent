@@ -17,7 +17,7 @@ export interface AgentTool extends ToolDefinition {
   required?: boolean;
 }
 
-/** Tools of the layer the agent never gets: page script, devtools, coordinates and selectors. */
+/** No raw script or devtools. Target options are projected separately by argsJsonSchema. */
 const NOT_OFFERED = new Set(['eval', 'devtools']);
 
 const GROUPS: Record<string, AgentTool['group']> = {
@@ -98,7 +98,7 @@ export const DONE_TOOL: AgentTool = {
 };
 
 /** Every tool the agent can have, before switches and capabilities. */
-export function allTools(agentTools: AgentTool[] = []): AgentTool[] {
+export function allTools(agentTools: AgentTool[] = [], vision = true): AgentTool[] {
   const layer = TOOL_SPECS.filter(spec => spec.available && !NOT_OFFERED.has(spec.name) && GROUPS[spec.name]).map(
     spec =>
       ({
@@ -108,7 +108,7 @@ export function allTools(agentTools: AgentTool[] = []): AgentTool[] {
         required: spec.name === 'snapshot',
         description: spec.description,
         parameters: ((p: unknown) => (spec.name === 'upload' ? withAttachmentIds(p) : p))(
-          schemaWithout(argsJsonSchema(spec), [...HIDDEN['*'], ...(HIDDEN[spec.name] ?? [])]),
+          schemaWithout(argsJsonSchema(spec, { vision }), [...HIDDEN['*'], ...(HIDDEN[spec.name] ?? [])]),
         ),
       }) satisfies AgentTool,
   );
@@ -125,9 +125,52 @@ export function toolsForRun(options: {
   vision: boolean;
   agentTools?: AgentTool[];
 }): AgentTool[] {
-  return allTools(options.agentTools).filter(
+  return allTools(options.agentTools, options.vision).filter(
     t => (t.required || !options.disabled?.includes(t.name)) && (t.name !== 'screenshot' || options.vision),
   );
+}
+
+type Field = { description?: string; properties?: Record<string, Field>; anyOf?: Field[] };
+
+/** Factor identical browser field help once per run. Keep validation and tool-specific safety guidance inline. */
+export function modelToolContext(system: string, tools: AgentTool[]) {
+  const groups = new Map<string, Field[]>();
+  const collect = (path: string, field?: Field) => {
+    if (!field?.description) return;
+    const line = `- ${path} — ${field.description}`;
+    const fields = groups.get(line) ?? [];
+    fields.push(field);
+    groups.set(line, fields);
+  };
+  const prepared = tools.map(tool => {
+    if (tool.source !== 'layer') return tool;
+    const parameters = structuredClone(tool.parameters) as Field;
+    const props = parameters.properties ?? {};
+    collect('tabId', props.tabId);
+    collect('intent', props.intent);
+    collect('expect', props.expect);
+    for (const [key, field] of Object.entries(props.expect?.properties ?? {})) collect(`expect.${key}`, field);
+    for (const target of props.target?.anyOf ?? []) {
+      if (!target.properties?.role) continue;
+      for (const key of ['role', 'name', 'text', 'label', 'nth']) collect(`target.${key}`, target.properties[key]);
+    }
+    return { ...tool, parameters };
+  });
+  const help: string[] = [];
+  for (const [line, fields] of groups) {
+    if (fields.length < 2) continue;
+    help.push(line);
+    for (const field of fields) delete field.description;
+  }
+  if (help.length)
+    system +=
+      '\n\n## Shared browser fields\nUse only fields defined by each tool. Its own descriptions take precedence.\n' +
+      help.join('\n');
+  return { system, tools: prepared };
+}
+
+export function fixedPromptChars(system: string, tools: AgentTool[]): number {
+  return system.length + JSON.stringify(tools.map(t => [t.name, t.description, t.parameters])).length;
 }
 
 /** The kind of a call, for the execution policy. `tabs select` is ordered as a mutation. */
@@ -144,6 +187,7 @@ export function kindOf(tool: string, args: Record<string, unknown>): ToolKind {
 
 /** Page actions that create verification debt. */
 export const PAGE_ACTIONS = new Set([
+  'drag',
   'click',
   'set',
   'fill_form',

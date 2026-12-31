@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { NavigationGuard, SAFE_URL } from '../navigation-guard';
-import type { CdpPort, FrameEvent, TabAttachment, TopologyPort } from '../ports';
-import { combinePolicies } from '../url-policy';
+import type { CdpPort, FrameEvent, FrameRecord, TabAttachment, TopologyPort } from '../ports';
+import { combinePolicies, isBlockedSite } from '../url-policy';
+import { captureTier1 } from '../perception/capture';
+import { assertDispatchScope } from '../interaction/resolve';
+import { screenshot } from '../tools/observe';
+import type { ToolContext } from '../controller';
 
 function fakeTab() {
   const sent: Array<{ method: string; params?: object }> = [];
@@ -103,5 +107,97 @@ describe('NavigationGuard', () => {
     const [event] = guard.drain();
     expect(event.layer).toBe(4);
     expect(event.detail).toContain('was loaded although it is not allowed');
+  });
+});
+
+describe('blocked embedded sites', () => {
+  const blocked = ['private.test'];
+  function page() {
+    const records = [
+      ['top', '', 'host.test'],
+      ['private', 'top', 'private.test'],
+      ['nested', 'private', 'nested.test'],
+      ['sibling', 'top', 'public.test'],
+    ].map(([frameId, parent, site]) => ({
+      frameId,
+      parentFrameId: parent || undefined,
+      depth: parent ? 1 : 0,
+      loaderId: 'd',
+      url: 'https://' + site + '/',
+    })) as FrameRecord[];
+    const seen: string[] = [];
+    const attachment = fakeTab().attachment;
+    attachment.topology.frames = async () => records;
+    attachment.cdp.send = (async (_s: unknown, method: string, args?: { frameId?: string }) => {
+      if (method === 'DOM.getFrameOwner') return { backendNodeId: 10 };
+      if (method === 'DOM.getBoxModel') return { model: { width: 200, height: 120 } };
+      if (method === 'Accessibility.getFullAXTree') {
+        seen.push(args!.frameId!);
+        return { nodes: [] };
+      }
+      if (method === 'DOMSnapshot.captureSnapshot') seen.push('shared layout');
+      return { cssLayoutViewport: { pageX: 0, pageY: 0 }, cssContentSize: { width: 1, height: 1 } };
+    }) as CdpPort['send'];
+    Object.assign(attachment, {
+      page: {
+        screenshot: async () => {
+          seen.push('pixels');
+          return { base64: 'PRIVATE_PIXELS', width: 1, height: 1 };
+        },
+      },
+    });
+    const tab = {
+      tabId: 1,
+      attachment,
+      probe: { callGlobal: async () => ({ width: 1 }) },
+      actionSeq: 0,
+      last: {
+        actionSeq: 0,
+        at: Date.now(),
+        loaders: records.map(r => [r.frameId, r.loaderId]),
+        observation: { tree: [], unplaced: [] },
+      },
+    };
+    const ctx = {
+      tabId: 1,
+      session: { urlPolicy: { blocked }, hasTab: () => true, checkTabSite: async () => {} },
+      tab: () => tab,
+      attach: async () => attachment,
+    } as unknown as ToolContext;
+    return { records, seen, ctx, attachment };
+  }
+  it('withholds blocked and descendant AX and shared layout while retaining allowed siblings', async () => {
+    const { attachment, seen } = page();
+    const capture = await captureTier1(1, attachment.cdp, attachment.topology, { enabledSessions: new Set() }, blocked);
+    expect(seen.sort()).toEqual(['sibling', 'top']);
+    expect(capture.frames.map(f => f.status)).toEqual(['captured', 'skipped', 'skipped', 'captured']);
+    expect(JSON.stringify(capture)).not.toContain('private.test');
+  });
+  it('refuses a mixed screenshot even with a pre-block cache', async () => {
+    const { ctx, seen } = page();
+    await expect(screenshot(ctx, {} as Parameters<typeof screenshot>[1])).rejects.toMatchObject({
+      code: 'URL_NOT_ALLOWED',
+    });
+    expect(seen).not.toContain('pixels');
+  });
+  it('refuses a retained target beneath a newly blocked ancestor, leaving siblings usable', async () => {
+    const { ctx, attachment, records } = page();
+    const check = (index: number) => assertDispatchScope(ctx, attachment, { frame: records[index], frames: records });
+    await expect(check(2)).rejects.toMatchObject({ code: 'URL_NOT_ALLOWED' });
+    await expect(check(3)).resolves.toBeUndefined();
+  });
+  it('intercepts a blocked child document without denying an allowed sibling', async () => {
+    const tab = fakeTab();
+    const guard = new NavigationGuard(
+      tab.attachment,
+      () => true,
+      () => true,
+      url => isBlockedSite(url, blocked),
+    );
+    tab.pause('https://private.test/', 'child');
+    tab.pause('https://public.test/', 'sibling');
+    await flush();
+    expect(tab.sent.map(m => m.method)).toEqual(['Fetch.failRequest', 'Fetch.continueRequest']);
+    guard.dispose();
   });
 });

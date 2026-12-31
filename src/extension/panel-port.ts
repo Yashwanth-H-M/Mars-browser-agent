@@ -39,11 +39,11 @@ export function listenForPanels(manager: RunManager): void {
       });
     // Commands are handled in order, so a send that follows a subscribe sees its result. An answer to a card is not
     // queued: a command can be waiting for that very card (sharing a tab another conversation holds), and the card
-    // it answers is already open.
+    // it answers is already open. Stop must also reach a pending start before it dispatches.
     let queue = Promise.resolve();
     port.onMessage.addListener((command: PanelCommand) => {
       observeCommand(command);
-      if (command.type === 'answer') {
+      if (command.type === 'answer' || command.type === 'stop') {
         void run(command);
         return;
       }

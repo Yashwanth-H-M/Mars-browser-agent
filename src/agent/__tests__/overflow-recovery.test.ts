@@ -44,6 +44,7 @@ function loopFor(
   layer: FakeLayer,
   window: number,
   disabled: string[] = [],
+  mode: 'ask' | 'auto' = 'auto',
 ) {
   const scripted = new ScriptedModel(script);
   const profile = resolveProfile({ kind: 'ollama', modelName: 'm', overrides: { contextWindow: window } });
@@ -59,7 +60,7 @@ function loopFor(
     signal: new AbortController().signal,
     emit: () => undefined,
     turnCap: 100,
-    mode: () => 'auto',
+    mode: () => mode,
   });
   return { loop, scripted, profile };
 }
@@ -169,7 +170,7 @@ describe('a request the provider refuses for its size', () => {
 
 describe('the context set', () => {
   it('an old answer that limits the agent stays, word for word, after compaction and after overflow recovery', async () => {
-    const c = await createConversation({ mode: 'auto' });
+    const c = await createConversation({ mode: 'ask' });
     await appendEntry(c.id, {
       type: 'message',
       message: { role: 'user', parts: [{ type: 'text', text: 'Pay my bills.' }] },
@@ -205,7 +206,7 @@ describe('the context set', () => {
       'tabs',
       'upload',
     ];
-    const { loop, scripted } = loopFor(c.id, fn, layer, 16_384, short);
+    const { loop, scripted } = loopFor(c.id, fn, layer, 16_384, short, 'ask');
     const end = await loop.run();
     expect(asked).toBe(true);
     expect(end).toMatchObject({ status: 'done' });

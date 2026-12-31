@@ -19,7 +19,7 @@ export const SAVE_FILE_TOOL: AgentTool = {
   source: 'agent',
   group: 'files',
   description:
-    "Save text you made as a file in the user's Downloads folder: CSV, Markdown, JSON, plain text or HTML. In Ask mode the user is asked first. An existing file is never overwritten.",
+    "Save text you made as a file in the user's Downloads folder: CSV, Markdown, JSON, plain text or HTML. Agent asks first. Turbo saves automatically if downloads are enabled. An existing file is never overwritten.",
   parameters: {
     type: 'object',
     properties: {

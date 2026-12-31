@@ -175,7 +175,7 @@ const SEEDED: Array<{ title: string; content: string }> = [
   {
     title: '🌟 Star us on GitHub!',
     content:
-      "Open the Mars repository at https://github.com/Yashwanth-H-M/Mars-Fully-Agentic-Browser and check if you've already starred it. If not, please support us by giving us a star!",
+      "Open the Mars repository at https://github.com/Yashwanth-H-M/Mars-browser-agent and check if you've already starred it. If not, please support us by giving us a star!",
   },
 ];
 
@@ -238,10 +238,15 @@ export function moveBlockedSites(
   const firewall = (raw ?? {}) as OldFirewall;
   const rules: Record<string, SiteRuleEntry> = {};
   if (firewall.enabled === false) return { rules, skipped: 0, allowList: false };
-  let skipped = 0;
+  let skipped = [firewall.denyList, firewall.allowList].filter(
+    list => list !== undefined && !Array.isArray(list),
+  ).length;
   for (const entry of Array.isArray(firewall.denyList) ? firewall.denyList : []) {
     const text = str(entry).toLowerCase();
-    if (!text) continue;
+    if (!text) {
+      if (typeof entry !== 'string') skipped++;
+      continue;
+    }
     // A wildcard gives no site. Chrome escapes `*` in a host as `%2a`, so it is looked for before parsing.
     if (text.includes('*')) {
       skipped++;
@@ -258,7 +263,7 @@ export function moveBlockedSites(
     if (site) rules[site] = { rule: 'block', setAt };
     else skipped++;
   }
-  const allowList = Array.isArray(firewall.allowList) && firewall.allowList.some(e => str(e));
+  const allowList = Array.isArray(firewall.allowList) && firewall.allowList.some(e => typeof e !== 'string' || str(e));
   return { rules, skipped, allowList };
 }
 
@@ -303,21 +308,22 @@ async function moveShortcuts(favorites: OldFavorite[]): Promise<void> {
   if (!ids.has('upgrade-summarize') && !taken.has('summarize')) await addFirstShortcuts('upgrade-summarize');
 }
 
-/** Providers, keys, the default model, Block rules and the upgrade record, in one write. What is there stays. */
+/** Providers, the default model, Block rules and the upgrade record, in one write. What is there stays. */
 async function moveSettings(stored: Record<string, unknown>, favorites: number): Promise<void> {
   const at = new Date().toISOString();
-  const now = await chrome.storage.local.get(['nb.providers', 'nb.keys', 'nb.settings', 'nb.siteRules', WHATS_NEW_KEY]);
+  const now = await chrome.storage.local.get(['nb.providers', 'nb.settings', 'nb.siteRules', WHATS_NEW_KEY]);
   const existing = Array.isArray(now['nb.providers']) ? (now['nb.providers'] as ProviderConfig[]) : [];
   const moved = moveProviders(stored['llm-api-keys']);
   const added = moved.providers.filter(p => !existing.some(e => e.id === p.id));
   const def = moveDefaultModel(stored['agent-models'], added);
-  const keys = Object.fromEntries(Object.entries(moved.keys).filter(([id]) => added.some(p => p.id === id)));
+
   const sites = moveBlockedSites(stored['firewall-settings'], at);
 
   const items: Record<string, unknown> = {
     'nb.providers': [...existing, ...added],
-    'nb.keys': { ...keys, ...((now['nb.keys'] as Record<string, string> | undefined) ?? {}) },
-    'nb.siteRules': { ...sites.rules, ...((now['nb.siteRules'] as Record<string, SiteRuleEntry> | undefined) ?? {}) },
+
+    // The old firewall's deny wins over a pre-existing Ask or Allow.
+    'nb.siteRules': { ...((now['nb.siteRules'] as Record<string, SiteRuleEntry> | undefined) ?? {}), ...sites.rules },
   };
   const settings = mergeSettings(now['nb.settings']);
   if (def && !settings.defaultModel) {
@@ -331,9 +337,10 @@ async function moveSettings(stored: Record<string, unknown>, favorites: number):
     at,
     favorites,
     blockedSites: Object.keys(sites.rules).length,
+    blocksPreserved: true,
     skippedSites: sites.skipped,
     allowList: sites.allowList,
-    analytics: (stored['analytics-settings'] as { enabled?: unknown } | undefined)?.enabled !== false,
+    analytics: (stored['analytics-settings'] as { enabled?: unknown } | undefined)?.enabled === true,
     dismissed: false,
   };
   items[UPGRADE_KEY] = record;

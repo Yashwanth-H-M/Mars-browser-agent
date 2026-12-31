@@ -14,7 +14,7 @@ import { Markdown } from './Markdown';
 import { Activity, phaseOf } from './Activity';
 import { messageTime, messageTimeFull } from './message-time';
 import { ArrowDownIcon, CheckIcon, CopyIcon, FileIcon, PencilIcon, RestartIcon } from '@src/ui/icons';
-import { useGrantedPermissions } from '@src/ui/optional-permissions';
+import { requestOptionalPermissions, useGrantedPermissions } from '@src/ui/optional-permissions';
 
 export interface MessageActions {
   /** False while a run works: Edit, Restart and Retry wait for it. */
@@ -290,16 +290,33 @@ const NOTICE_KEYS = (Object.keys(en) as MessageKey[]).filter(k => k.startsWith('
  */
 function SavedFile({ name, downloadId, bytes }: { name: string; downloadId: number; bytes: number }) {
   const granted = useGrantedPermissions();
+  const [message, setMessage] = useState('');
+  const open = async () => {
+    setMessage('');
+    if (!granted?.['downloads.open']) {
+      const ok = await requestOptionalPermissions(['downloads.open']);
+      setMessage(
+        ok ? 'Access granted. Click Open to open this file.' : 'The file is saved. You can open it from Downloads.',
+      );
+      return;
+    }
+    try {
+      await chrome.downloads.open(downloadId);
+    } catch {
+      setMessage('Could not open this file. Check Downloads.');
+    }
+  };
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-xl border border-nb-border bg-nb-bg px-2.5 py-1.5 text-xs shadow-sm">
       <FileIcon size={14} className="text-nb-link" />
       <span>{t('download.saved', { name })}</span>
       <span className="text-nb-muted">{bytes.toLocaleString()} B</span>
-      {granted?.['downloads.open'] && granted.downloads ? (
+      {granted?.downloads ? (
         <>
-          <button type="button" className={action} onClick={() => void chrome.downloads.open(downloadId)}>
-            {t('download.open')}
+          <button type="button" className={action} onClick={() => void open()}>
+            {granted['downloads.open'] ? t('download.open') : 'Allow opening'}
           </button>
+          {message && <span role="status">{message}</span>}
           <button type="button" className={action} onClick={() => chrome.downloads.show(downloadId)}>
             {t('download.show')}
           </button>

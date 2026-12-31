@@ -1,5 +1,7 @@
 // Plain-language rows of the activity block, built from the call's arguments and the layer's receipt. Page strings are
 // kept as the layer quoted them («…») and rendered as text.
+import type { PanelState } from './state';
+import { runTag, taskEntries, safeAction, stopReason, taskStatus } from './task-log';
 import type { ToolRow } from '@src/ui/protocol';
 import { t } from '@src/ui/i18n';
 import type { MessageKey } from '@src/ui/i18n';
@@ -96,7 +98,14 @@ export function activityLine(row: ToolRow): ActivityLine {
     if (action === 'open' && args.url) details.push(t('act.writtenByAgent'));
   } else if (row.tool === 'fill_form') {
     const fields = Array.isArray(args.fields) ? args.fields.length : 0;
-    label = t(args.submit ? 'act.fillSubmit' : 'act.fill', { count: fields });
+    label = t(
+      result?.ok && result.data?.submitted === true && result.data.submission === 'verified'
+        ? 'act.fillSubmit'
+        : result?.ok
+          ? 'act.fill'
+          : 'act.fillAttempt',
+      { count: fields },
+    );
   } else if (row.tool === 'press') {
     label = t('act.press', { keys: String(args.keys ?? '') });
   } else if (row.tool === 'opened') {
@@ -131,4 +140,65 @@ export function activityLine(row: ToolRow): ActivityLine {
   }
   if (result?.error) tags.push(result.error.code);
   return { label, tags, details };
+}
+
+// Local, shareable diagnostics. Only allowlisted host metadata crosses this boundary.
+export function taskSummary(
+  state: Pick<PanelState, 'status' | 'reason' | 'tabs' | 'entries' | 'progress' | 'details'>,
+  version: string,
+) {
+  const p = state.progress;
+  const status = taskStatus(state);
+  const pause = stopReason(state);
+  const counts = new Map<string, number>();
+  const lines: string[] = [];
+  for (const entry of taskEntries(state)) {
+    counts.set(entry.kind, (counts.get(entry.kind) ?? 0) + 1);
+    if (entry.kind === 'user' && entry.opened) lines.push('opened · initial observation');
+    if (entry.kind !== 'assistant') continue;
+    for (const row of entry.tools) {
+      const action = safeAction(row);
+      const code = action.error?.code;
+      const effect = action.receipt?.effect;
+      const check = action.receipt?.check;
+      const approved = action.receipt?.allowedBy ?? action.allowedBy;
+      lines.push(
+        [
+          action.tool === 'done' ? 'end request' : action.tool,
+          action.tool === 'done' && action.status === 'done' ? 'accepted' : action.status,
+          code,
+          action.error?.delivered === 'unknown'
+            ? 'delivery uncertain'
+            : action.error?.delivered === false
+              ? 'no input sent'
+              : undefined,
+          effect && ['none', 'changed', 'unattributable'].includes(effect) ? 'effect ' + effect : undefined,
+          check && ['met', 'unmet', 'not_checked'].includes(check) ? 'check ' + check : undefined,
+          approved && ['user', 'site-rule', 'auto'].includes(approved) ? 'allowed by ' + approved : undefined,
+        ]
+          .filter(Boolean)
+          .join(' · '),
+      );
+    }
+  }
+  return [
+    '# Mars task summary',
+    'Mars ' + version,
+    ...(runTag(state) ? ['Run · ' + runTag(state)] : []),
+    'Status · ' + status,
+    ...(pause !== status ? ['Reason · ' + pause] : []),
+    'Tabs · ' + state.tabs.length,
+    ...Array.from(counts, ([k, n]) => k + ' · ' + n),
+    ...(p
+      ? [
+          'Checks met · ' + p.verified + ' · Pending · ' + p.pending,
+          'Turns left · ' + (p.remaining ?? 'no fixed limit'),
+        ]
+      : []),
+    '',
+    '## Actions in this task',
+    ...(lines.length ? lines.map((line, i) => i + 1 + '. ' + line) : ['No action rows were recorded.']),
+    '',
+    'Only action metadata is included. Prompts, page data, arguments, images, model text and private reasoning are omitted.',
+  ].join('\n');
 }

@@ -80,6 +80,7 @@ export function toDisplay(branch: Entry[]): DisplayEntry[] {
           if (p.type !== 'tool-result') continue;
           const row = rows.get(p.toolCallId);
           if (!row) continue;
+          row.finishedAt = e.at;
           row.text = p.text;
           row.result = e.result;
           const image = e.message.parts.find(x => x.type === 'image');

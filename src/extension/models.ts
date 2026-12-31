@@ -5,6 +5,8 @@ import {
   capabilityOf,
   findModel,
   getLive,
+  keySlot,
+  modelDestination,
   keysStorage,
   learnFacts,
   learnt,
@@ -18,33 +20,54 @@ import type { ResolvedModel } from '@src/agent/run';
 
 export class ModelUnavailable extends Error {}
 
-/**
- * The model and effort a run uses: the conversation's live pair, or one made from the settings when there is none. A
- * model no longer configured falls back as the panel's picker does, keeping the pair's effort. Null when no model is
- * configured. The key is read first, so a pair written after the call does not reach it.
- */
-export async function livePair(conversationId: string | null): Promise<LivePair | null> {
-  const [stored, settings, providers] = await Promise.all([
+/** Existing conversations require a current selection for this exact destination, even after a browser restart. */
+export async function livePair(conversationId: string | null, chat = false): Promise<LivePair | null> {
+  const [stored, settings, providers, keys] = await Promise.all([
     conversationId ? getLive(conversationId) : undefined,
     settingsStorage.get(),
     providersStorage.get(),
+    keysStorage.get(),
   ]);
-  const model = usableModel(providers, stored?.model, settings.defaultModel);
-  if (!model) return null;
-  if (stored) return { model, reasoning: stored.reasoning };
-  return makePair(model, settings.reasoning, capabilityOf(providers, model));
+  if (conversationId) {
+    if (!stored) return null;
+    const found = findModel(providers, stored.model);
+    if (
+      !found ||
+      (!chat && found.model.noToolCalling) ||
+      stored.model.destination !== modelDestination(found.provider, keys)
+    )
+      return null;
+    return stored;
+  }
+  const model = usableModel(providers, settings.defaultModel);
+  const found = findModel(providers, model);
+  if (!model || !found) return null;
+  return makePair(
+    { ...model, destination: modelDestination(found.provider, keys) },
+    settings.reasoning,
+    capabilityOf(providers, model),
+  );
 }
 
-export async function resolveModel(pair: LivePair | null): Promise<ResolvedModel> {
-  if (!pair) throw new ModelUnavailable('No model is chosen. Add one in Settings → Providers.');
+export async function resolveModel(pair: LivePair | null, textOnly = false): Promise<ResolvedModel> {
+  if (!pair)
+    throw new ModelUnavailable(
+      'Choose a model in this conversation before sending its history. Add models in Settings → Providers.',
+    );
   const ref = pair.model;
-  const providers = await providersStorage.get();
+  const [providers, keys] = await Promise.all([providersStorage.get(), keysStorage.get()]);
   const found = findModel(providers, ref);
   if (!found) throw new ModelUnavailable(`The model ${ref.model} is no longer configured. Choose another one.`);
-  if (found.model.noToolCalling && found.provider.kind !== 'ollama' && found.provider.kind !== 'lmstudio') {
+  if (ref.destination !== modelDestination(found.provider, keys)) {
+    throw new ModelUnavailable('The destination changed. Choose a model again before sending conversation history.');
+  }
+  if (!textOnly && found.model.noToolCalling) {
     throw new ModelUnavailable(`${ref.model} did not pass the tool-calling test and cannot run the agent.`);
   }
-  const keys = await keysStorage.get();
+
+  if (['openai', 'anthropic', 'gemini', 'openrouter'].includes(found.provider.kind) && !keys[keySlot(found.provider)]) {
+    throw new ModelUnavailable('Your session key is missing. Open Settings → Providers to add it again.');
+  }
   // Ollama and LM Studio are asked again at the start of each run: the window a server loads can change. A slow or
   // silent server keeps the value found before.
   let detectedContext = found.model.detectedContext;
@@ -75,15 +98,34 @@ export async function resolveModel(pair: LivePair | null): Promise<ResolvedModel
     detectedContext,
     ...learnt(found.model),
   });
-  const chat = createModel({
-    kind: found.provider.kind,
-    modelName: found.model.name,
-    apiKey: keys[found.provider.id],
-    baseUrl: found.provider.baseUrl,
-    maxOutputTokens: profile.maxOutput,
-    // Ollama and LM Studio take one request at a time by default; more wait in the extension, not on the server.
-    ...(LOCAL_KINDS.has(found.provider.kind) ? { maxConcurrent: 1 } : {}),
-  });
+  const apiKey = keys[keySlot(found.provider)];
+  const chat = createModel(
+    {
+      kind: found.provider.kind,
+      modelName: found.model.name,
+      apiKey,
+      baseUrl: found.provider.baseUrl,
+      maxOutputTokens: profile.maxOutput,
+      // Ollama and LM Studio take one request at a time by default; more wait in the extension, not on the server.
+      ...(LOCAL_KINDS.has(found.provider.kind) ? { maxConcurrent: 1 } : {}),
+    },
+    {
+      // Recheck after a queue, compaction or retry. The existing providerFetch still checks origin and redirects.
+      fetch: async (input, init) => {
+        const [current, secrets] = await Promise.all([providersStorage.get(), keysStorage.get()]);
+        const selected = findModel(current, ref);
+        if (
+          !selected ||
+          (!textOnly && selected.model.noToolCalling) ||
+          ref.destination !== modelDestination(selected.provider, secrets) ||
+          secrets[keySlot(selected.provider)] !== apiKey
+        ) {
+          throw new ModelUnavailable('Provider access changed. Choose a model again.');
+        }
+        return globalThis.fetch(input, init);
+      },
+    },
+  );
   const learn = (facts: Parameters<NonNullable<ResolvedModel['learn']>>[0]) =>
     void learnFacts(found.provider.id, found.provider.baseUrl, found.model.name, facts);
   return { ref, chat, profile, reasoning: pair.reasoning, learn };

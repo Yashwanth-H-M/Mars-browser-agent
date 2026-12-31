@@ -22,7 +22,8 @@ export function Button({
   return (
     <button
       type="button"
-      className={`rounded-lg px-3.5 py-1.5 text-sm transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-nb-accent ${variants[variant]} ${className}`}
+      data-variant={variant}
+      className={`mars-button rounded-lg px-3.5 py-1.5 text-sm transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-nb-accent ${variants[variant]} ${className}`}
       {...props}
     />
   );
@@ -69,7 +70,13 @@ export function Notice({ tone = 'info', children }: { tone?: 'info' | 'warn' | '
     error: 'border-red-300 bg-red-50 text-red-900 dark:border-red-800 dark:bg-red-950 dark:text-red-100',
     ok: 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950 dark:text-emerald-100',
   };
-  return <div className={`rounded-xl border px-3 py-2 text-sm leading-relaxed ${tones[tone]}`}>{children}</div>;
+  return (
+    <div
+      role={tone === 'error' ? 'alert' : 'status'}
+      className={`mars-notice rounded-xl border px-3 py-2 text-sm leading-relaxed ${tones[tone]}`}>
+      {children}
+    </div>
+  );
 }
 
 /** An on/off switch. It carries its own `aria-label`, as the settings rows expect. */

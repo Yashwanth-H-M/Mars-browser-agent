@@ -3,10 +3,12 @@
 import type { ReasoningEffort } from '@src/llm/catalogue';
 import type {
   Conversation,
+  GoalProgress,
   LivePair,
   ModelRef,
   PermissionMode,
   QueuedMessage,
+  RunRecord,
   RunStatus,
   Usage,
 } from '@src/store/types';
@@ -46,6 +48,8 @@ export type PanelCommand =
   | {
       type: 'queue';
       conversationId: string;
+      /** Identifies the live run and its current browser scope. */
+      queueScope?: string;
       id: string;
       text: string;
       attachments: AttachmentRef[];
@@ -73,12 +77,15 @@ export type PanelCommand =
   | { type: 'export'; conversationId: string }
   | { type: 'share-tab' | 'unshare-tab'; conversationId: string; tabId: number }
   /** "Screenshot of this tab": taken through the layer, answered with an `attached` event. */
-  | { type: 'screenshot-tab'; tabId: number; conversationId: string | null }
+  | { type: 'screenshot-tab'; tabId: number; conversationId: string | null; draftId: number }
   /** Voice input was used, for the usage counts. */
   | { type: 'voice-used' };
 
 /** A tool row of the activity block. */
+export type RunDetails = Pick<RunRecord, 'diagnostics' | 'outcome' | 'model'> & { runId?: string; endedAt?: string };
+
 export interface ToolRow {
+  finishedAt?: string;
   toolCallId: string;
   tool: string;
   args: unknown;
@@ -186,14 +193,22 @@ export type AgentEvent =
   | { type: 'message_end'; entry: DisplayEntry }
   | { type: 'tool_execution_start'; messageId: string; row: ToolRow }
   | { type: 'tool_execution_update'; messageId: string; row: ToolRow }
-  | { type: 'tool_execution_end'; messageId: string; row: ToolRow }
+  | { type: 'tool_execution_end'; messageId: string; row: ToolRow; progress?: GoalProgress }
   /** Compaction ran. */
   | { type: 'compacted'; tokensBefore: number; tokensAfter: number };
 
 export type PanelEventBody =
   | AgentEvent
   /** `startedAt`: when the conversation's latest run began, for the activity block's elapsed time. */
-  | { type: 'run_status'; status: RunStatus; reason?: string; startedAt?: string }
+  | {
+      type: 'run_status';
+      status: RunStatus;
+      details?: RunDetails;
+      reason?: string;
+      startedAt?: string;
+      queueScope?: string;
+      progress?: GoalProgress;
+    }
   /** The conversation's record changed: title, mode. */
   | { type: 'conversation'; conversation: Conversation }
   /** The conversation's live model and effort changed. */
@@ -205,9 +220,12 @@ export type PanelEventBody =
       conversation: Conversation | null;
       entries: DisplayEntry[];
       status: RunStatus;
+      details?: RunDetails;
       reason?: string;
       /** When the latest run began. */
       startedAt?: string;
+      queueScope?: string;
+      progress?: GoalProgress;
       queue: QueuedMessage[];
       prompts: OpenPrompt[];
       /** The reply streaming now, if any. */
@@ -215,14 +233,14 @@ export type PanelEventBody =
       /** The live pair from `storage.session`; absent when there is none and the panel makes one. */
       live?: LivePair;
     }
-  | { type: 'queue'; items: QueuedMessage[]; returned?: QueuedMessage[] }
+  | { type: 'queue'; queueScope?: string; items: QueuedMessage[]; returned?: QueuedMessage[] }
   | { type: 'usage'; turn: Usage; total: Usage }
   | { type: 'history'; items: ConversationSummary[] }
   | { type: 'tabs'; tabs: ScopeTab[] }
   /** Text the user selected with "Ask Mars about this": a quote chip in the composer. */
   | { type: 'selection'; text: string; url: string; title: string }
   /** A file the worker made for the composer (a screenshot of the tab), with a thumbnail. */
-  | { type: 'attached'; ref: AttachmentRef; preview?: string }
+  | { type: 'attached'; ref: AttachmentRef; preview?: string; draftId: number }
   /** The conversation this panel now shows: its tab's, a new one, or one opened from Recent tasks. */
   | { type: 'bound'; conversationId: string | null }
   | { type: 'export'; conversationId: string; filename: string; markdown: string }

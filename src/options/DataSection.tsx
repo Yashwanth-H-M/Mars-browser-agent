@@ -7,7 +7,15 @@ import { PrivacyCard } from './PrivacyCard';
 import { t } from '@src/ui/i18n';
 import { DATA_REQUEST } from '@src/ui/protocol';
 import { useStorage } from '@src/ui/hooks';
-import { deleteOldChats, oldChatsFilename, oldChatsMarkdown, oldChatsStorage, readOldChats } from '@src/store/legacy';
+import {
+  hasLegacyKeys,
+  deleteLegacyKeys,
+  deleteOldChats,
+  oldChatsFilename,
+  oldChatsMarkdown,
+  oldChatsStorage,
+  readOldChats,
+} from '@src/store/legacy';
 import type { OldChat } from '@src/store/legacy';
 
 const NO_CHATS: OldChat[] = [];
@@ -67,6 +75,29 @@ export function DataSection() {
   const [used, setUsed] = useState<number | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [deleted, setDeleted] = useState(false);
+  const [legacy, setLegacy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    void hasLegacyKeys().then(setLegacy, () => setFailed(true));
+  }, []);
+  async function removeData(all: boolean) {
+    setDeleted(false);
+    setFailed(false);
+    try {
+      if (all) {
+        const result = await chrome.runtime.sendMessage({ type: DATA_REQUEST, op: 'delete-all' });
+        if (result?.ok !== true) throw new Error();
+        setConfirming(false);
+        setDeleted(true);
+      } else {
+        await deleteLegacyKeys();
+      }
+      setLegacy(false);
+      measure();
+    } catch {
+      setFailed(true);
+    }
+  }
   const measure = () =>
     void navigator.storage
       ?.estimate()
@@ -82,20 +113,20 @@ export function DataSection() {
       />
       <SettingsCard title={t('data.conversations')} description={t('data.conversationsHint')} />
       <PreviousCard onDeleted={measure} />
+      {failed ? <Notice tone="error">{t('data.cleanupError')}</Notice> : null}
+      {legacy ? (
+        <SettingsCard title={t('data.oldKeys')} description={t('data.oldKeysHint')}>
+          <Button variant="danger" onClick={() => void removeData(false)}>
+            {t('data.removeKeys')}
+          </Button>
+        </SettingsCard>
+      ) : null}
       <PrivacyCard />
       <SettingsCard title={t('data.everything')} description={t('data.everythingHint')} className="flex flex-col gap-2">
         {deleted ? <Notice tone="ok">{t('data.deleted')}</Notice> : null}
         {confirming ? (
           <div className="flex gap-2">
-            <Button
-              variant="danger"
-              onClick={() =>
-                void chrome.runtime.sendMessage({ type: DATA_REQUEST, op: 'delete-all' }).then(() => {
-                  setConfirming(false);
-                  setDeleted(true);
-                  measure();
-                })
-              }>
+            <Button variant="danger" onClick={() => void removeData(true)}>
               {t('data.everythingConfirm')}
             </Button>
             <Button variant="ghost" onClick={() => setConfirming(false)}>

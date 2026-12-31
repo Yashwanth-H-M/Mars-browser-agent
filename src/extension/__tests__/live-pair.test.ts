@@ -8,6 +8,8 @@ import { closeDb, db } from '@src/store/db';
 import {
   capabilityOf,
   getLive,
+  keySlot,
+  setSessionKey,
   mergeSettings,
   removeLive,
   setLive,
@@ -16,7 +18,10 @@ import {
   type ProviderConfig,
   type Settings,
 } from '@src/store/settings';
-import { livePair } from '../models';
+import { livePair, resolveModel } from '../models';
+import { streamTurn } from '@src/llm/stream';
+import { summarise } from '@src/agent/compaction';
+import { voiceSender } from '@src/ui/voice';
 
 /** A chrome.storage with a local and a session area, as plain maps. */
 function fakeChrome(local: Record<string, unknown> = {}) {
@@ -108,18 +113,21 @@ describe('the live pair', () => {
     expect(await getLive('c1')).toBeUndefined();
   });
 
-  it('a run uses the key, then a pair made from the settings', async () => {
+  it('uses defaults for new work only, requiring a fresh choice after session loss', async () => {
     fakeChrome({
       'nb.settings': settings({ defaultModel: { providerId: 'a', model: 'claude-sonnet-5-5' }, reasoning: 'medium' }),
       'nb.providers': PROVIDERS,
     });
-    // No key: the setting's effort for a model that reasons.
-    expect(await livePair('c1')).toEqual({
-      model: { providerId: 'a', model: 'claude-sonnet-5-5' },
+    expect(await livePair('c1')).toBeNull();
+    expect(await livePair(null)).toEqual({
+      model: { providerId: 'a', model: 'claude-sonnet-5-5', destination: keySlot(PROVIDERS[0]) },
       reasoning: 'medium',
     });
     // The key wins over the settings, whatever its model.
-    const pair = { model: { providerId: 'o', model: 'gpt-4o' }, reasoning: 'low' as const };
+    const pair = {
+      model: { providerId: 'o', model: 'gpt-4o', destination: keySlot(PROVIDERS[1]) },
+      reasoning: 'low' as const,
+    };
     await setLive('c1', pair);
     expect(await livePair('c1')).toEqual(pair);
   });
@@ -141,18 +149,113 @@ describe('the live pair', () => {
 });
 
 describe('a model that is no longer configured', () => {
-  it("falls back to the default model, then the first usable one, keeping the pair's effort", async () => {
+  it('never redirects Agent or Chat history to the default after model removal', async () => {
     fakeChrome({
       'nb.settings': settings({ defaultModel: { providerId: 'o', model: 'gpt-4o' }, reasoning: 'low' }),
       'nb.providers': PROVIDERS,
     });
     await setLive('c1', { model: { providerId: 'gone', model: 'x' }, reasoning: 'high' });
-    expect(await livePair('c1')).toEqual({ model: { providerId: 'o', model: 'gpt-4o' }, reasoning: 'high' });
+    expect(await livePair('c1')).toBeNull();
+    expect(await livePair('c1', true)).toBeNull();
     fakeChrome({ 'nb.settings': settings({ defaultModel: null, reasoning: 'medium' }), 'nb.providers': PROVIDERS });
     expect(await livePair(null)).toEqual({
-      model: { providerId: 'a', model: 'claude-sonnet-5-5' },
+      model: { providerId: 'a', model: 'claude-sonnet-5-5', destination: keySlot(PROVIDERS[0]) },
       reasoning: 'medium',
     });
+  });
+
+  it('rejects a replaced endpoint on resume and at dispatch until explicitly reselected', async () => {
+    const provider: ProviderConfig = {
+      id: 'p',
+      kind: 'openai-compatible',
+      name: 'Test',
+      baseUrl: 'https://second.invalid/v1',
+      models: [{ name: 'm' }],
+    };
+    fakeChrome({ 'nb.providers': [provider] });
+    const pair = {
+      model: {
+        providerId: 'p',
+        model: 'm',
+        destination: keySlot({ ...provider, baseUrl: 'https://first.invalid/v1' }),
+      },
+      reasoning: 'none' as const,
+    };
+    await setLive('c', pair);
+    expect(await livePair('c')).toBeNull();
+    await expect(resolveModel(pair)).rejects.toThrow(/destination/i);
+    const approved = { ...pair, model: { ...pair.model, destination: keySlot(provider) } };
+    await setLive('c', approved);
+    expect(await livePair('c')).toEqual(approved);
+    expect((await resolveModel(approved)).ref.model).toBe('m');
+  });
+
+  it('requires a fresh choice for history after same-profile replacement or clear and re-add', async () => {
+    const p = PROVIDERS[1];
+    const { session } = fakeChrome({ 'nb.providers': [p] });
+    session['nb.keys'] = { [keySlot(p)]: 'synthetic-A' };
+    const pair = (await livePair(null))!;
+    await setLive('thread', pair);
+    expect(await livePair('thread')).toEqual(pair);
+    await setSessionKey(p, 'synthetic-B');
+    expect(await livePair('thread')).toBeNull();
+    expect(await livePair('thread', true)).toBeNull();
+    await expect(resolveModel(pair)).rejects.toThrow(/destination/i);
+    const next = (await livePair(null))!;
+    await setLive('thread', next);
+    expect((await resolveModel(next)).ref.model).toBe(p.models[0].name);
+    expect(JSON.stringify(next)).not.toContain('synthetic');
+    await setSessionKey(p, '');
+    await setSessionKey(p, 'synthetic-B');
+    expect(await livePair('thread')).toBeNull();
+  });
+
+  it.each(['key', 'endpoint'])('prevents a resolved model sending after a change of %s', async change => {
+    const p: ProviderConfig = {
+      id: 'custom',
+      kind: 'openai-compatible',
+      name: 'Test',
+      baseUrl: 'https://first.invalid/v1',
+      models: [{ name: 'm' }],
+    };
+    const { local, session } = fakeChrome({ 'nb.providers': [p] });
+    session['nb.keys'] = { [keySlot(p)]: 'synthetic-A' };
+    const send = vi.fn(async () => Response.json({ error: { message: 'synthetic' } }, { status: 401 }));
+    vi.stubGlobal('fetch', send);
+    const model = await resolveModel(await livePair(null));
+    const request = () =>
+      streamTurn({
+        chat: model.chat,
+        system: '',
+        messages: [{ role: 'user', content: 'synthetic-history' }],
+        sleep: async () => {},
+      });
+    await request();
+    expect(send).toHaveBeenCalledTimes(1);
+    send.mockClear();
+    if (change === 'key') session['nb.keys'] = {};
+    else local['nb.providers'] = [{ ...p, baseUrl: 'https://second.invalid/v1' }];
+    expect((await request()).finish).toBe('error');
+    expect(await summarise(model, [], 'synthetic-history')).toBeNull();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('checks the recorded voice destination again after a session key change', async () => {
+    const p = PROVIDERS[1];
+    const config = settings({ voiceModel: { providerId: p.id, model: 'gpt-transcribe' } });
+    const { session } = fakeChrome({ 'nb.settings': config, 'nb.providers': [p] });
+    const keys = { [keySlot(p)]: 'synthetic-A' };
+    session['nb.keys'] = keys;
+    const transport = vi.fn(async () => Response.json({ text: 'synthetic transcript' }));
+    vi.stubGlobal('fetch', transport);
+    const send = voiceSender(config, [p], keys)!;
+    const clip = new Uint8Array([82, 73, 70, 70, 36, 0, 0, 0, 87, 65, 86, 69, ...new Array(32).fill(0)]);
+    expect(await send(clip)).toBe('synthetic transcript');
+    expect(transport).toHaveBeenCalledTimes(1);
+    transport.mockClear();
+    await setSessionKey(p, 'synthetic-B');
+    await expect(send(clip)).rejects.toThrow();
+    expect(transport).not.toHaveBeenCalled();
   });
 
   it('skips a model that failed the tool test', () => {

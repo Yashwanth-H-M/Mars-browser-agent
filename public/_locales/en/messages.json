@@ -1,9 +1,9 @@
 {
   "extName": {
-    "message": "Mars: Fully Agentic Browser"
+    "message": "Mars — Autonomous Browser Intelligence"
   },
   "extDescription": {
-    "message": "Mars is a fully agentic AI browser assistant that works in your browser side panel to automate web tasks"
+    "message": "Use your model to research, compare and act across tabs from a supervised browser side panel."
   },
   "actionTitle": {
     "message": "Open Mars"

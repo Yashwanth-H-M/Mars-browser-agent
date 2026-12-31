@@ -2,10 +2,20 @@
 // hooks. The worker owns the run; Chrome is reached through the ports.
 import { cutText, siteOf } from '@src/browser-control';
 import type { Result, UserStepDetails } from '@src/browser-control';
-import { requestOutputLimit, streamTurn } from '@src/llm';
+import { requestOutputLimit, streamTurn, waitForModelDelay } from '@src/llm';
+import { defaults } from '@src/llm/catalogue';
 import type { ModelMessage, ToolCallRequest, TurnResult } from '@src/llm';
 import { activeBranch, appendEntry, getEntries, newId, putEntry } from '@src/store/conversations';
-import type { Entry, EntryOf, GuardState, MessagePart, PermissionMode, RunStatus, Usage } from '@src/store/types';
+import type {
+  Entry,
+  EntryOf,
+  GoalProgress,
+  GuardState,
+  MessagePart,
+  PermissionMode,
+  RunStatus,
+  Usage,
+} from '@src/store/types';
 import { addUsage, ZERO_USAGE } from '@src/store/types';
 import type { AgentEvent, ToolRow } from '@src/ui/protocol';
 import { contextChars, toModelMessages } from './context';
@@ -13,19 +23,36 @@ import { browserState } from './header';
 import { assistantDisplay, userDisplay } from './display';
 import type { HostPort, LayerPort } from './ports';
 import { note, RunWriter, storedResult } from './records';
-import { clearsDebt, createsDebt, debtLabel, refusal, unverifiedLines } from './completion';
+import {
+  clearsDebt,
+  coveredSubmit,
+  createsDebt,
+  debtLabel,
+  fieldUnverified,
+  interactionChecks,
+  priceRequest,
+  observePrice,
+  comparisonReport,
+  supportedComparison,
+  pageCheck,
+  refusal,
+  unprovenSubmit,
+  unverifiedLines,
+} from './completion';
 import type { DebtEntry } from './completion';
-import { Guards } from './guards';
+import { Guards, goalTerms, observationKey } from './guards';
 import { contextThreshold, elisionChunk, hardLimit, planElision } from './elision';
 import { runCompaction, runShorten } from './compaction';
 import { attachmentBytes, attachmentParts, readAttachment } from './attachments';
 import { learnFrom, turnEffort } from './run';
 import type { ResolvedModel } from './run';
-import { allTools, DONE_TOOL, kindOf, PAGE_ACTIONS } from './tools';
+import { allTools, DONE_TOOL, fixedPromptChars, kindOf, PAGE_ACTIONS } from './tools';
 import type { AgentTool, ToolKind } from './tools';
 
 /** Every tool result is capped; a cut keeps a boundary's end marker. */
 export const RESULT_CAP = 8_000;
+const PROGRESS_WINDOW = 8;
+const IDLE_REASON = 'No verified step or new task evidence in eight turns.';
 
 /** The run's stop when the context no longer fits (step 4 of context management). */
 export const CONTEXT_LIMIT =
@@ -62,18 +89,20 @@ export interface LoopOptions {
   startedAt?: string;
   model: ResolvedModel;
   system: string;
+  turboSystem?: string;
   tools: AgentTool[];
   layer: LayerPort;
   host: HostPort;
   signal: AbortSignal;
   emit: (event: AgentEvent) => void;
-  turnCap: number;
+  turnCap: number | null;
+  adaptiveTurns?: boolean;
   /** The conversation's mode, for the page header; only the user changes it. */
   mode?: () => PermissionMode;
   now?: () => Date;
   timeZone?: string;
   /** A run continued after Continue or Resume keeps the debt and guard state it had. */
-  restore?: { debt: DebtEntry[]; guards: GuardState };
+  restore?: { debt: DebtEntry[]; guards: GuardState; progress?: GoalProgress };
   /** Messages the user sent while the run worked, taken once each. */
   takeSteering?: () => string[];
   /** Makes a small thumbnail of a screenshot for the activity block; none when absent. */
@@ -104,8 +133,12 @@ export interface CallOutcome {
   kind: ToolKind;
   text: string;
   isError: boolean;
+  /** Host refusal before any browser action. Keep this separate from a browser receipt. */
+  blockedBy?: 'FIELD_UNVERIFIED' | 'DELIVERY_UNKNOWN' | 'PAGE_UNVERIFIED';
   /** The layer's result, for layer tools that ran. */
   result?: Result;
+  /** Another call in this batch already performed this exact read. */
+  sharedReadOf?: string;
   skipped?: boolean;
   /** `done` ended the run. */
   done?: { outcome: 'success' | 'partial' | 'failed'; summary: string };
@@ -152,7 +185,8 @@ export function stopsBatch(call: ToolCallRequest, outcome: CallOutcome): boolean
   const r = outcome.result;
   if (outcome.isError || outcome.handover) return true;
   if (!r) return false;
-  if (!r.ok) return true;
+  if (!r.ok || r.pageError || createsDebt(call.toolName, r)) return true;
+  if (call.toolName === 'tabs' && (call.input as { action?: string })?.action !== 'list') return true;
   const receipt = r.receipt;
   // If the action caused a navigation or opened a new tab, subsequent actions targeted at the previous DOM cannot proceed.
   if (receipt?.navigation || receipt?.newTab) return true;
@@ -188,8 +222,22 @@ export class AgentLoop {
   #guardStop: { reason: string; guard: 'errors' | 'no_effect' } | null = null;
   /** Some page action reached the page in this run: a plain-text ending then needs done. */
   #mutated = false;
-  #plainEndings = 0;
-  #doneRefusals = 0;
+  readonly #goal: GoalProgress;
+  #terms = new Set<string>();
+  readonly #limit: number;
+
+  get #missingCount(): number {
+    return (this.#goal.needed?.length ?? 0) + (this.#goal.comparison?.sources.filter(s => !s.price).length ?? 0);
+  }
+
+  get progress(): GoalProgress {
+    return {
+      ...this.#goal,
+      acted: this.#mutated,
+      remaining: Number.isFinite(this.#limit) ? Math.max(0, this.#limit - this.#turns) : null,
+      pending: this.#debt.length + this.#missingCount,
+    };
+  }
   /** The session's current tab, as the header last read it. */
   #activeTab: number | null = null;
   /** Until this turn the ratio is not applied: the cooldown after a compaction. */
@@ -209,10 +257,34 @@ export class AgentLoop {
     return this.#debt;
   }
 
+  readonly #fixedChars: number;
+
   constructor(readonly options: LoopOptions) {
+    this.#fixedChars =
+      fixedPromptChars(options.system, options.tools) +
+      Math.max(0, (options.turboSystem?.length ?? 0) - options.system.length);
     this.writer = new RunWriter(options.conversationId, options.runId);
     this.guards = new Guards(options.restore?.guards);
-    if (options.restore) this.#debt = options.restore.debt.map(d => ({ ...d }));
+    const previous = options.restore?.progress;
+    this.#limit = Math.min(options.turnCap ?? Infinity, previous?.remaining ?? Infinity);
+    this.#goal = previous
+      ? structuredClone(previous)
+      : {
+          version: 1,
+          goalId: null,
+          verified: 0,
+          pending: 0,
+          sources: [],
+          remaining: options.turnCap,
+          acted: false,
+        };
+    if (options.adaptiveTurns)
+      this.#goal.idleRemaining = Math.min(PROGRESS_WINDOW, previous?.idleRemaining ?? PROGRESS_WINDOW);
+    else delete this.#goal.idleRemaining;
+    if (options.restore) {
+      this.#debt = options.restore.debt.map(d => ({ ...d }));
+      this.#mutated = this.#goal.acted || this.#debt.length > 0;
+    }
     this.#toolNames = new Set(options.tools.map(t => t.name));
   }
 
@@ -275,11 +347,6 @@ export class AgentLoop {
     return this.#window ?? this.options.model.profile.contextWindow;
   }
 
-  #fixedChars(): number {
-    const { system, tools } = this.options;
-    return system.length + JSON.stringify(tools.map(t => [t.name, t.description, t.parameters])).length;
-  }
-
   /** Step 3: shorten the recent part. True when it changed something. */
   async shorten(): Promise<boolean> {
     const { model } = this.options;
@@ -287,7 +354,7 @@ export class AgentLoop {
       conversationId: this.options.conversationId,
       model,
       window: this.window,
-      fixedChars: this.#fixedChars(),
+      fixedChars: this.#fixedChars,
       unverified: this.#unverified(),
       messages: branch => toModelMessages(branch, { vision: model.profile.vision, unverified: this.#unverified() }),
     });
@@ -329,12 +396,12 @@ export class AgentLoop {
 
   /** Step 2: compaction. True when it ran; starts the cooldown and tells the panel. */
   async compact(): Promise<boolean> {
-    const { model, system, tools } = this.options;
+    const { model } = this.options;
     const result = await runCompaction({
       conversationId: this.options.conversationId,
       model,
       window: this.window,
-      fixedChars: system.length + JSON.stringify(tools.map(t => [t.name, t.description, t.parameters])).length,
+      fixedChars: this.#fixedChars,
       unverified: this.#unverified(),
       signal: this.options.signal,
       messages: branch => toModelMessages(branch, { vision: model.profile.vision, unverified: this.#unverified() }),
@@ -364,12 +431,15 @@ export class AgentLoop {
   async prepareRequest(): Promise<Request> {
     const branch = await activeBranch(this.options.conversationId);
     const messages = this.transformContext(
-      toModelMessages(branch, { vision: this.options.model.profile.vision, unverified: this.#unverified() }),
+      toModelMessages(branch, {
+        vision: this.options.model.profile.vision,
+        unverified: this.#unverified(),
+        goalId: this.#goal.goalId,
+      }),
     );
-    const tools = this.options.tools;
-    const chars =
-      contextChars(messages, this.options.system) +
-      JSON.stringify(tools.map(t => [t.name, t.description, t.parameters])).length;
+    const tools =
+      this.options.mode?.() === 'auto' ? this.options.tools.filter(t => t.name !== 'ask_user') : this.options.tools;
+    const chars = contextChars(messages) + this.#fixedChars;
     return { messages, tools, chars };
   }
 
@@ -399,6 +469,7 @@ export class AgentLoop {
       now: this.options.now?.() ?? new Date(),
       timeZone: this.options.timeZone,
       mode: this.options.mode?.() ?? 'ask',
+      progress: this.progress,
       tabs,
       tabInfo: id => this.options.layer.tabInfo(id),
       changed,
@@ -411,6 +482,64 @@ export class AgentLoop {
    */
   async firstTurn(): Promise<void> {
     const branch = await activeBranch(this.options.conversationId);
+    if (!this.#goal.goalId) {
+      const user = [...branch]
+        .reverse()
+        .find((e): e is EntryOf<'message'> => e.type === 'message' && e.message.role === 'user' && !e.appOwned);
+      this.#goal.goalId = user?.id ?? null;
+      const direct = user?.message.parts.find(p => p.type === 'text' && !p.attached);
+      if (direct?.type === 'text' && !this.options.restore) {
+        this.#goal.needed = interactionChecks(direct.text);
+        this.#goal.comparison = priceRequest(direct.text);
+      }
+    }
+    if (this.options.adaptiveTurns && !this.#goal.comparison) {
+      const request = branch.find(e => e.id === (this.#goal.correctionId ?? this.#goal.goalId));
+      if (request?.type === 'message' && !request.appOwned && request.message.role === 'user') {
+        const direct = request.message.parts.find(p => p.type === 'text' && !p.attached);
+        if (direct?.type === 'text') this.#terms = goalTerms(direct.text);
+      }
+    }
+    // The journal can contain an uncertain dispatch or failed field check before the turn saves its debt.
+    // Only inspect host records for the current request. Never infer delivery from model or page text.
+    if (this.options.restore) {
+      for (let i = branch.length - 1; i >= 0; i--) {
+        const entry = branch[i];
+        if (entry.type !== 'message') continue;
+        if (entry.message.role === 'user' && !entry.appOwned) break;
+        if (entry.message.role !== 'tool') continue;
+        const result = entry.result as Result | undefined;
+        if (!result) continue;
+        const part = entry.message.parts.find(p => p.type === 'tool-result');
+        if (!part) continue;
+        const unknown = result.error?.delivered === 'unknown' || result.receipt?.dispatched === 'unknown';
+        if (!unknown && unprovenSubmit(part.toolName, result)) {
+          if (!this.#debt.some(d => d.toolCallId === part.toolCallId))
+            this.#debt.push({
+              toolCallId: part.toolCallId,
+              label: 'fill_form submit',
+              rev: 0,
+              tabId: result.page?.tabId ?? -1,
+              state: 'open',
+              pageCheck: null,
+            });
+          this.#mutated = true;
+          continue;
+        }
+        if (!unknown && !fieldUnverified(part.toolName, result)) continue;
+        const reason = unknown ? 'deliveryUnknown' : 'fieldUnverified';
+        if (this.#debt.some(d => d.toolCallId === part.toolCallId && d[reason])) continue;
+        this.#debt.push({
+          toolCallId: part.toolCallId,
+          label: part.toolName,
+          rev: 0,
+          tabId: result.page?.tabId ?? -1,
+          state: 'open',
+          [reason]: true,
+        });
+        this.#mutated = true;
+      }
+    }
     const earlierResults = branch.some(e => e.type === 'message' && e.message.role === 'tool');
     await this.#inlineAttachments();
     const tabs = await this.options.layer.tabs().catch(() => null);
@@ -438,7 +567,7 @@ export class AgentLoop {
     }
     if (earlierResults) {
       await this.writer.appNote(
-        'this run continues the conversation. Refs from earlier runs are no longer valid; a fresh outline of the active page is attached to the user message below. Use its refs to act directly.',
+        'earlier refs and checks cannot establish this task. The attached outline may show an unrelated page. Use the current direct request to choose the destination, then inspect its own controls.',
       );
     }
     this.#seen.set(active.tabId, active.url);
@@ -518,6 +647,13 @@ export class AgentLoop {
   /** Before a call runs: the allowlist, again at dispatch. Returns an outcome to refuse the call. */
   async beforeToolCall(call: ToolCallRequest): Promise<CallOutcome | null> {
     const kind = kindOf(call.toolName, (call.input ?? {}) as Record<string, unknown>);
+    if (call.toolName === 'ask_user' && this.options.mode?.() === 'auto')
+      return {
+        call,
+        kind,
+        isError: true,
+        text: 'Turbo has no question tool. Proceed independently within the task or report an incomplete result.',
+      };
     if (call.invalid) {
       const known = this.#toolNames.has(call.toolName);
       const notInRun = !known && allTools().some(t => t.name === call.toolName);
@@ -536,6 +672,17 @@ export class AgentLoop {
       return { call, kind, isError: true, text: `error: ${call.toolName} is not available in this run.` };
     }
     const args = (call.input ?? {}) as Record<string, unknown>;
+    if (
+      (kind === 'mutate' || kind === 'state') &&
+      this.#debt.some(d => d.deliveryUnknown || d.fieldUnverified || (d.pageCheck !== undefined && !d.recoveryOnly))
+    ) {
+      const blockedBy = this.#debt.some(d => d.deliveryUnknown)
+        ? 'DELIVERY_UNKNOWN'
+        : this.#debt.some(d => d.fieldUnverified)
+          ? 'FIELD_UNVERIFIED'
+          : 'PAGE_UNVERIFIED';
+      return { call, kind, isError: true, blockedBy, text: refusal(this.#debt) };
+    }
     if (call.toolName === 'tabs' && args.action === 'close') {
       const tabId = (args.tabId as number | undefined) ?? this.#activeTab;
       if (this.#debt.some(d => d.state === 'open' && d.tabId === tabId)) {
@@ -550,7 +697,8 @@ export class AgentLoop {
     let outcome = given;
     if (outcome.result?.error?.code === 'USER_STEP' && outcome.result.error.details)
       outcome = await this.#handOver(outcome);
-    else if (!outcome.skipped && !outcome.done) outcome = await this.#promptDialog(outcome);
+    else if (!outcome.skipped && !outcome.done && this.options.mode?.() !== 'auto')
+      outcome = await this.#promptDialog(outcome);
     const page = outcome.result?.page;
     if (page) {
       this.#seen.set(page.tabId, page.url);
@@ -558,7 +706,14 @@ export class AgentLoop {
     }
     const notes: string[] = [];
     if (!outcome.skipped && !outcome.done && outcome.call.toolName !== 'done') {
-      this.#trackDebt(outcome);
+      await this.#trackDebt(outcome);
+      const code = outcome.result?.error?.code;
+      if (!outcome.result?.error?.delivered && (code === 'INVALID_ARGUMENT' || code === 'CAPABILITY_DISABLED'))
+        notes.push(
+          note(
+            'Replan the blocked step. Inspect current controls with snapshot {} or find by name. Use an observed ref and supported arguments. Do not repeat the rejected call.',
+          ),
+        );
       const verdict = this.guards.record(
         outcome.call.toolName,
         (outcome.call.input ?? {}) as Record<string, unknown>,
@@ -674,7 +829,7 @@ export class AgentLoop {
   }
 
   /** Debt is created by a page action whose result does not show its outcome, and cleared by evidence. */
-  #trackDebt(outcome: CallOutcome): void {
+  async #trackDebt(outcome: CallOutcome): Promise<void> {
     const r = outcome.result;
     const tool = outcome.call.toolName;
     const args = (outcome.call.input ?? {}) as Record<string, unknown>;
@@ -682,23 +837,197 @@ export class AgentLoop {
     if (r?.page?.rev !== undefined && tabId >= 0) {
       this.#tabRevs.set(tabId, r.page.rev);
     }
-    if (r) this.#debt = this.#debt.filter(d => d.state !== 'open' || !clearsDebt(tool, r, d));
+    const callId = outcome.call.toolCallId;
+    if (r?.ok && r.page && !r.pageError && (outcome.kind === 'read' || outcome.kind === 'wait')) {
+      this.#goal.sources = [...this.#goal.sources, { callId, tabId, rev: r.page.rev }].slice(-8);
+    }
+    // Opening another tab is not evidence. Never rotate old keys out to let
+    // a carousel of the same pages, or endless page churn, renew the budget.
+    const keys = this.#goal.observationKeys ?? [];
+    if (
+      this.options.adaptiveTurns &&
+      !this.#goal.comparison &&
+      r &&
+      outcome.kind === 'read' &&
+      !outcome.isError &&
+      !outcome.sharedReadOf &&
+      !this.#debt.some(d => d.deliveryUnknown || d.fieldUnverified) &&
+      keys.length < PROGRESS_WINDOW
+    ) {
+      const key = await observationKey(
+        tool,
+        r,
+        (args.tabId as number | undefined) ?? this.#activeTab ?? -1,
+        this.#terms,
+      );
+      if (key && !keys.includes(key)) {
+        this.#goal.observationKeys = [...keys, key];
+        this.#goal.idleRemaining = PROGRESS_WINDOW;
+      }
+    }
+    const verify = (actionId: string) => {
+      if (this.options.adaptiveTurns && (actionId !== callId || r?.receipt?.dispatched === true)) {
+        this.#goal.idleRemaining = PROGRESS_WINDOW;
+        delete this.#goal.observationKeys;
+      }
+      this.#goal.verified++;
+      this.#goal.lastProof = { actionId, evidenceId: callId, tabId, rev: r?.page?.rev };
+    };
+    if (tool === 'read' && r && this.#goal.comparison) {
+      const sourceTab = observePrice(this.#goal.comparison, r, args.tabId as number | undefined);
+      if (sourceTab !== undefined) {
+        this.#goal.verified++;
+        this.#goal.lastProof = {
+          actionId: this.#goal.correctionId ?? this.#goal.goalId ?? callId,
+          evidenceId: callId,
+          tabId: sourceTab,
+        };
+        if (this.options.adaptiveTurns) this.#goal.idleRemaining = PROGRESS_WINDOW;
+      }
+    }
+    if (r && this.#debt.length) {
+      const checked =
+        tool === 'wait' && r.ok && this.#debt.some(d => !d.recoveryOnly && d.pageCheck && d.tabId === tabId)
+          ? await pageCheck(args, r.page?.url)
+          : undefined;
+      const met = (r.data as { met?: string } | undefined)?.met;
+      const proof =
+        tool === 'wait' && met && met !== 'time'
+          ? args
+          : tool === 'press' &&
+              args.keys === 'Enter' &&
+              args.target &&
+              r.receipt?.dispatched === true &&
+              r.receipt.reachedTarget !== false &&
+              r.receipt.postcondition?.status === 'met'
+            ? (args.expect as Record<string, unknown> | undefined)
+            : undefined;
+      const recovered =
+        proof &&
+        r.ok &&
+        r.page &&
+        !r.pageError &&
+        !r.pending?.length &&
+        this.#debt.some(d => d.recoveryOnly && d.tabId === tabId)
+          ? await pageCheck(proof, r.page.url, true)
+          : null;
+      this.#debt = this.#debt.filter(d => {
+        // Proof belongs to the alternative, never to the unsent button.
+        if (d.recoveryOnly)
+          return !(
+            recovered &&
+            d.pageCheck === recovered &&
+            d.tabId === tabId &&
+            d.state === 'open' &&
+            r.page &&
+            r.page.rev >= d.rev
+          );
+        if (d.state !== 'open' || !clearsDebt(tool, r, d, checked)) return true;
+        if (d.pageCheck) verify(d.toolCallId);
+        return false;
+      });
+    }
     if (PAGE_ACTIONS.has(tool) && r && (r.ok ? r.receipt?.dispatched !== false : r.error?.delivered !== false)) {
       this.#mutated = true;
+    }
+    const needed = this.#goal.needed;
+    if (needed?.length && r?.ok && !r.pageError && !r.pending?.length) {
+      if (
+        tool === 'screenshot' &&
+        tabId >= 0 &&
+        this.#goal.drawingTab === tabId &&
+        this.options.model.profile.vision &&
+        this.#screenshotImage(outcome)
+      )
+        this.#goal.needed = needed.filter(x => x !== 'visual check');
+      else if (
+        r.receipt?.dispatched === true &&
+        r.receipt.reachedTarget !== false &&
+        r.receipt.postcondition?.status === 'met'
+      ) {
+        const step =
+          tool === 'click'
+            ? args.button === 'right'
+              ? 'right-click'
+              : args.count === 2
+                ? 'double-click'
+                : undefined
+            : tool === 'drag' && Array.isArray(args.stroke)
+              ? 'drawing'
+              : undefined;
+        if (step === 'drawing' && needed.includes(step) && tabId >= 0) {
+          this.#goal.drawingTab = tabId;
+          this.#goal.needed = needed.map(x => (x === step ? 'visual check' : x));
+        } else if (step) this.#goal.needed = needed.filter(x => x !== step);
+      }
     }
     const currentRev =
       r?.page?.rev ??
       (tabId >= 0 ? this.#tabRevs.get(tabId) : undefined) ??
       this.options.layer.tabInfo(tabId)?.rev ??
       0;
-    if (createsDebt(tool, r)) {
+    const expected = args.expect as Record<string, unknown> | undefined;
+    if (r && coveredSubmit(tool, r)) {
+      // Preserve an explicit outcome requirement without locking out alternative research.
+      if (expected)
+        this.#debt.push({
+          toolCallId: callId,
+          tabId,
+          rev: currentRev,
+          state: 'open',
+          label: 'Unsent form',
+          recoveryOnly: true,
+          pageCheck: await pageCheck(expected, r.page?.url ?? this.#seen.get(tabId), true),
+        });
+      return;
+    }
+    const requiresCheck =
+      PAGE_ACTIONS.has(tool) &&
+      r &&
+      expected &&
+      (expected.text !== undefined || expected.textGone !== undefined || expected.url !== undefined) &&
+      (r.ok ? r.receipt?.dispatched !== false : r.error?.delivered === true || r.error?.delivered === 'unknown') &&
+      r.receipt?.postcondition?.status !== 'met';
+    const fieldCondition =
+      expected && (expected.value !== undefined || expected.checked !== undefined || expected.gone !== undefined);
+    const unsafeField =
+      r &&
+      (fieldUnverified(tool, r) ||
+        (fieldCondition &&
+          PAGE_ACTIONS.has(tool) &&
+          r.receipt?.postcondition?.status !== 'met' &&
+          (r.ok || r.error?.delivered === true || r.error?.delivered === 'unknown')));
+    const deliveryUnknown =
+      (outcome.kind === 'mutate' || outcome.kind === 'state') &&
+      (r?.error?.delivered === 'unknown' || r?.receipt?.dispatched === 'unknown');
+    // A later wait or outline cannot prove what was visible while the pointer was over this target.
+    const missedHover = tool === 'hover' && r?.receipt?.postcondition?.status === 'unmet';
+    if (deliveryUnknown || unsafeField || requiresCheck || createsDebt(tool, r)) {
+      this.#mutated = true;
       this.#debt.push({
         toolCallId: outcome.call.toolCallId,
         tabId,
         state: 'open',
         label: debtLabel(tool, r, tabId),
         rev: currentRev,
+        ...((tool === 'scroll' || (tool === 'hover' && !missedHover)) && r?.ok && !expected && !r.pending?.length
+          ? { inspectionOnly: true }
+          : {}),
+        ...(deliveryUnknown ? { deliveryUnknown: true } : {}),
+        ...(unsafeField ? { fieldUnverified: true } : {}),
+        ...(missedHover || (r && unprovenSubmit(tool, r))
+          ? { pageCheck: null }
+          : requiresCheck
+            ? { pageCheck: await pageCheck(expected, r.page?.url) }
+            : {}),
       });
+    } else if (
+      r?.ok &&
+      PAGE_ACTIONS.has(tool) &&
+      r.receipt?.postcondition?.status === 'met' &&
+      r.receipt.reachedTarget !== false
+    ) {
+      verify(callId);
     }
     if (tool === 'tabs' && r?.ok)
       this.#activeTab = (r.data as { activeTabId?: number } | undefined)?.activeTabId ?? this.#activeTab;
@@ -719,18 +1048,43 @@ export class AgentLoop {
     let summary = String(args.summary ?? '');
     await this.#retireLostTabs();
     const open = this.#debt.filter(d => d.state === 'open');
+    const comparison = this.#goal.comparison;
+    const mismatch = comparison && !supportedComparison(comparison, summary);
+    if (comparison && mismatch) summary = comparisonReport(comparison);
+    if (outcomeArg === 'success' && (this.#missingCount || mismatch)) {
+      const text = this.#missingCount
+        ? this.#missingSteps()
+        : 'The summary does not match the observed prices. Give each source and its price on a separate line.\n' +
+          summary;
+      return {
+        call,
+        kind,
+        text,
+        isError: true,
+        ...(++this.guards.state.doneRefusals >= 2
+          ? { done: { outcome: 'partial' as const, summary: [text, ...unverifiedLines(this.#debt)].join('\n') } }
+          : {}),
+      };
+    }
     if (outcomeArg === 'success' && open.length) {
-      this.#doneRefusals++;
-      if (this.#doneRefusals >= 2) {
-        // Refused twice in a row: the run ends as partial, with the agent's summary.
+      this.guards.state.doneRefusals++;
+      if (this.guards.state.doneRefusals >= 2) {
+        const unresolved = unverifiedLines(this.#debt);
+        if (unresolved.length) summary = unresolved.join('\n');
         return { call, kind, text: refusal(open), isError: true, done: { outcome: 'partial', summary } };
       }
       return { call, kind, text: refusal(open), isError: true };
     }
-    this.#doneRefusals = 0;
+    this.guards.state.doneRefusals = 0;
     const lost = unverifiedLines(this.#debt);
     if (lost.length) summary = `${summary}\n\n${lost.map(l => `- ${l}`).join('\n')}`;
-    return { call, kind, text: 'done: the run ends.', isError: false, done: { outcome: outcomeArg, summary } };
+    return {
+      call,
+      kind,
+      text: 'done: the run ends.',
+      isError: false,
+      done: { outcome: lost.length && outcomeArg === 'success' ? 'partial' : outcomeArg, summary },
+    };
   }
 
   /**
@@ -750,9 +1104,22 @@ export class AgentLoop {
     return thumb ? { ...image, thumb } : image;
   }
 
+  #missingSteps(): string {
+    if (this.#goal.comparison)
+      return (
+        'Use read on each direct product page to verify the requested variant and unconditional price. Report partial for missing sources.\n' +
+        comparisonReport(this.#goal.comparison)
+      );
+    return (
+      'Missing evidence for the current request: ' +
+      this.#goal.needed?.join(', ') +
+      '. Check the current target and results. Do not repeat uncertain actions. Report partial if blocked.'
+    );
+  }
+
   /** After a turn: whether the run ends. */
   async finishTurn(reply: TurnResult, outcomes: CallOutcome[]): Promise<LoopEnd | null> {
-    await this.writer.run({ turns: this.#turns, debt: this.#debt, guards: this.guards.state });
+    await this.writer.run({ turns: this.#turns, debt: this.#debt, guards: this.guards.state, progress: this.progress });
     const done = outcomes.find(o => o.done)?.done;
     if (done) {
       const status: RunStatus = done.outcome === 'failed' ? 'failed' : 'done';
@@ -760,7 +1127,7 @@ export class AgentLoop {
     }
     if (this.#guardStop) return this.salvage(this.#guardStop.reason, `guard_${this.#guardStop.guard}`);
     if (!reply.toolCalls.length) {
-      if (!this.#mutated) {
+      if (!this.#mutated && !this.#debt.length && !this.#missingCount && !this.#goal.comparison) {
         if (!reply.text.trim()) {
           return {
             status: 'failed',
@@ -774,14 +1141,24 @@ export class AgentLoop {
         return { status: 'done', outcome: 'success', usage: this.#usage, turns: this.#turns };
       }
       // Plain text after a mutation: one note, then partial.
-      this.#plainEndings++;
-      if (this.#plainEndings >= 2) {
+      this.guards.state.plainEndings++;
+      if (this.guards.state.plainEndings >= 2) {
         return { status: 'done', outcome: 'partial', usage: this.#usage, turns: this.#turns };
       }
-      await this.writer.appNote('you acted on a page in this run; finish with `done` and an honest outcome.');
-      return null;
     }
-    if (this.#turns >= this.options.turnCap) return this.salvage('the run reached its turn limit.', 'cap');
+    // Asking for a structured ending must never grant another action-capable turn.
+    if (this.#turns >= this.#limit) return this.salvage('the run reached its turn limit.', 'cap');
+    if (this.#goal.idleRemaining === 0) return this.salvage(IDLE_REASON, 'cap');
+    if (this.#goal.idleRemaining === 2 || this.guards.state.errorsInRow === 3)
+      await this.writer.appNote(
+        'Replan within the remaining turns. Try a different read-only check on a relevant, authorized page or section. Do not repeat failed or uncertain actions. If blocked, report partial and list missing evidence.',
+      );
+    if (!reply.toolCalls.length)
+      await this.writer.appNote(
+        this.#missingCount || this.#goal.comparison
+          ? this.#missingSteps()
+          : 'you acted on a page in this run; finish with `done` and an honest outcome.',
+      );
     return null;
   }
 
@@ -800,7 +1177,7 @@ export class AgentLoop {
     );
     await this.storeHeader();
     const request = await this.prepareRequest();
-    const reply = await this.#stream({ ...request, tools: [DONE_TOOL] });
+    const reply = await this.#stream({ ...request, tools: [DONE_TOOL] }, true);
     if (reply === 'aborted' || reply.error) return failedEnd;
     const call = reply.toolCalls.find(c => c.toolName === 'done' && !c.invalid);
     for (const c of reply.toolCalls) {
@@ -811,7 +1188,16 @@ export class AgentLoop {
     const args = (call.input ?? {}) as Record<string, unknown>;
     const outcome: 'partial' | 'failed' = args.outcome === 'failed' ? 'failed' : 'partial';
     const lost = unverifiedLines(this.#debt);
-    const summary = [String(args.summary ?? ''), ...lost.map(l => `- ${l}`)].filter(Boolean).join('\n\n');
+    const summary = [
+      this.#goal.comparison
+        ? comparisonReport(this.#goal.comparison)
+        : args.outcome === 'partial' || args.outcome === 'failed'
+          ? String(args.summary ?? '')
+          : 'Task incomplete. ' + reason,
+      ...lost.map(l => `- ${l}`),
+    ]
+      .filter(Boolean)
+      .join('\n\n');
     if (cause === 'cap') return { ...failedEnd, summary };
     return {
       status: outcome === 'failed' ? 'failed' : 'done',
@@ -830,6 +1216,12 @@ export class AgentLoop {
     const { emit, signal } = this.options;
     emit({ type: 'agent_start', runId: this.options.runId });
     try {
+      if (this.#limit <= 0 || this.#goal.idleRemaining === 0)
+        return this.#end({
+          status: 'capped',
+          outcome: 'partial',
+          reason: this.#limit <= 0 ? 'The run reached its turn limit.' : IDLE_REASON,
+        });
       await this.firstTurn();
       for (;;) {
         if (signal.aborted) return this.#end({ status: 'stopped' });
@@ -839,26 +1231,18 @@ export class AgentLoop {
         const check = await this.prepareNextTurn(request);
         if (check.stop) return this.#end({ status: 'failed', outcome: 'failed', reason: check.stop, cause: 'context' });
         this.#turns++;
+        if (this.#goal.idleRemaining !== undefined) this.#goal.idleRemaining--;
+        await this.writer.run({ turns: this.#turns, progress: this.progress });
+        if (signal.aborted) return this.#end({ status: 'stopped' });
         emit({ type: 'turn_start', turn: this.#turns });
         const isScriptedOrLocal =
-          this.options.model.chat.spec.kind === 'ollama' ||
-          this.options.model.chat.spec.modelName === 'scripted' ||
+          defaults.localKinds.includes(this.options.model.chat.spec.kind) ||
           (this.options.model.chat.model as { provider?: string })?.provider === 'scripted';
         if (this.#lastTurnEnd > 0 && !isScriptedOrLocal) {
           const elapsed = Date.now() - this.#lastTurnEnd;
           const minInterval = 1200;
           if (elapsed < minInterval) {
-            await new Promise<void>(resolve => {
-              const timer = setTimeout(resolve, minInterval - elapsed);
-              signal.addEventListener(
-                'abort',
-                () => {
-                  clearTimeout(timer);
-                  resolve();
-                },
-                { once: true },
-              );
-            });
+            await waitForModelDelay(minInterval - elapsed, signal);
             if (signal.aborted) return this.#end({ status: 'stopped' });
           }
         }
@@ -880,7 +1264,8 @@ export class AgentLoop {
               skipped: true,
             });
           }
-          if (await this.recoverFromOverflow(sent)) continue;
+          if (this.#turns < this.#limit && this.#goal.idleRemaining !== 0 && (await this.recoverFromOverflow(sent)))
+            continue;
           // The provider's overflow error, when there was one, is kept for the counts.
           const providerError = reply.error && {
             status: reply.error.status,
@@ -922,6 +1307,16 @@ export class AgentLoop {
               entry: { kind: 'notice', id: entry.id, text: end.reason, tone: 'warn', at: entry.at },
             });
           }
+          // Keep a legitimate correction within the verified run, its authority and remaining budget.
+          if (
+            end.outcome === 'success' &&
+            !signal.aborted &&
+            !this.#debt.length &&
+            this.#turns < this.#limit &&
+            this.#goal.idleRemaining !== 0 &&
+            this.hasSteering()
+          )
+            continue;
           return this.#end(end);
         }
       }
@@ -938,21 +1333,29 @@ export class AgentLoop {
     const texts = this.options.takeSteering?.() ?? [];
     for (const text of texts) {
       const entry = await this.writer.userMessage(text);
+      this.#goal.correctionId = entry.id;
+      this.#goal.needed = interactionChecks(text);
+      this.#goal.comparison = priceRequest(text);
+      this.#terms = goalTerms(text);
+      delete this.#goal.observationKeys;
+      delete this.#goal.drawingTab;
       this.options.emit({ type: 'message_end', entry: { kind: 'user', id: entry.id, text, at: entry.at } });
     }
   }
 
   /** One model call; the reply is written when its stream ends, partial text kept on Stop. */
-  async #stream(request: Request): Promise<TurnResult | 'aborted'> {
+  async #stream(request: Request, summaryOnly = false): Promise<TurnResult | 'aborted'> {
     const { emit, model, signal } = this.options;
     const { messages, tools } = request;
     const id = newId();
     emit({ type: 'message_start', id });
     let text = '';
     const { reasoning, noneRetry } = turnEffort(model);
+    const awaitingEvidence = !!this.#missingCount || !!this.#goal.comparison;
     const reply = await streamTurn({
       chat: model.chat,
-      system: this.options.system,
+      system:
+        this.options.mode?.() === 'auto' ? (this.options.turboSystem ?? this.options.system) : this.options.system,
       messages,
       tools: Object.fromEntries(tools.map(t => [t.name, { description: t.description, parameters: t.parameters }])),
       maxOutputTokens: requestOutputLimit(model.profile),
@@ -962,7 +1365,7 @@ export class AgentLoop {
       retry: { attempts: 4, baseMs: 1500, maxMs: 30_000 },
       onTextDelta: delta => {
         text += delta;
-        emit({ type: 'message_update', id, text });
+        if (!summaryOnly && !awaitingEvidence) emit({ type: 'message_update', id, text });
       },
     });
     learnFrom(model, reply);
@@ -974,7 +1377,14 @@ export class AgentLoop {
       this.#reported = { input: reply.usage.input, chars: request.chars };
     }
     const parts: MessagePart[] = [];
-    if (reply.text) parts.push({ type: 'text', text: reply.text });
+    if (!summaryOnly && reply.text && !(this.#goal.comparison && reply.toolCalls.length))
+      parts.push({
+        type: 'text',
+        text:
+          awaitingEvidence && !reply.toolCalls.length && !reply.error && reply.finish !== 'aborted'
+            ? this.#missingSteps()
+            : reply.text,
+      });
     if (reply.finish !== 'aborted' && !reply.error) {
       for (const c of reply.toolCalls) {
         parts.push({
@@ -1034,32 +1444,45 @@ export class AgentLoop {
     });
   }
 
+  #recordedResult(outcome: CallOutcome) {
+    if (outcome.blockedBy) return { ok: false, blockedBy: outcome.blockedBy };
+    return outcome.result ? storedResult(outcome.result, outcome.sharedReadOf) : undefined;
+  }
+
   #row(call: ToolCallRequest, status: ToolRow['status'], outcome?: CallOutcome): ToolRow {
     return {
       toolCallId: call.toolCallId,
       tool: call.toolName,
       args: call.input,
       status,
-      ...(outcome ? { text: outcome.text, result: outcome.result ? storedResult(outcome.result) : undefined } : {}),
+      ...(outcome ? { text: outcome.text, result: this.#recordedResult(outcome) } : {}),
       ...(outcome?.result?.receipt?.allowedBy ? { allowedBy: outcome.result.receipt.allowedBy } : {}),
       ...(outcome?.image?.thumb ? { thumbnail: outcome.image.thumb } : {}),
     };
   }
 
   async #record(outcome: CallOutcome): Promise<void> {
-    await this.writer.toolResult(
+    const written = await this.writer.toolResult(
       outcome.call.toolCallId,
       outcome.call.toolName,
       outcome.text,
       outcome.isError,
-      outcome.result ? storedResult(outcome.result) : undefined,
+      this.#recordedResult(outcome),
       outcome.image,
+      {
+        runId: this.options.runId,
+        turns: this.#turns,
+        debt: this.#debt,
+        guards: this.guards.state,
+        progress: this.progress,
+      },
     );
     const status: ToolRow['status'] = outcome.skipped ? 'skipped' : outcome.isError ? 'failed' : 'done';
     this.options.emit({
       type: 'tool_execution_end',
+      progress: this.progress,
       messageId: this.#replyId,
-      row: this.#row(outcome.call, status, outcome),
+      row: { ...this.#row(outcome.call, status, outcome), finishedAt: written.at },
     });
   }
 
@@ -1104,18 +1527,48 @@ export class AgentLoop {
           kindOf(runnable[j].toolName, (runnable[j].input ?? {}) as Record<string, unknown>) === 'read'
         )
           j++;
+        // Bound work started before Stop. Turbo fans out independent reads only.
+        j = Math.min(j, i + (this.options.mode?.() === 'auto' ? 6 : 3));
         const group = runnable.slice(i, j);
-        const results = await Promise.all(group.map(c => this.#execute(c)));
+        const reads = new Map<string, Promise<CallOutcome>>();
+        const results = await Promise.all(
+          group.map(async c => {
+            if (c.invalid || !['snapshot', 'find', 'read'].includes(c.toolName)) return this.#execute(c);
+            const fingerprint = JSON.stringify([c.toolName, c.input]);
+            const prior = reads.get(fingerprint);
+            if (!prior) {
+              const first = this.#execute(c);
+              reads.set(fingerprint, first);
+              return first;
+            }
+            const shared = await prior;
+            const sharedReadOf =
+              shared.result?.ok && !shared.result.pageError && !shared.isError && !shared.handover
+                ? shared.call.toolCallId
+                : undefined;
+            return { ...shared, call: c, sharedReadOf };
+          }),
+        );
         for (const o of results) {
           outcomes.push(o);
           await this.#record(o);
         }
         i = j;
+        if (i < runnable.length && (this.hasSteering() || results.some(o => o.isError || o.result?.pageError))) {
+          await skipRest(i, this.hasSteering() ? SKIP_STEERING : SKIP_CHANGED);
+          return outcomes;
+        }
         continue;
       }
       // A later call whose target the last diff removed, or a message from the user, stops the batch.
       const ref = targetRef((call.input ?? {}) as Record<string, unknown>);
-      if (ref && removed.has(ref)) {
+      if (
+        (ref && removed.has(ref)) ||
+        (i > 0 &&
+          kind === 'mutate' &&
+          outcomes.at(-1)?.kind === 'read' &&
+          outcomes.some(o => o.result?.page?.changed === 'diff'))
+      ) {
         await skipRest(i, SKIP_CHANGED);
         return outcomes;
       }
@@ -1130,7 +1583,7 @@ export class AgentLoop {
         }
       }
       const isLastMutation = i === lastMutateIndex;
-      const isLastInBatch = i === runnable.length - 1 || isLastMutation;
+      const isLastInBatch = i === runnable.length - 1 || isLastMutation || kind === 'mutate';
       const o = await this.#execute(call, isLastInBatch);
       outcomes.push(o);
       await this.#record(o);
@@ -1164,6 +1617,7 @@ export class AgentLoop {
     if (refused) return this.afterToolCall(refused);
     // The intent record is on disk before anything is dispatched.
     await this.writer.intent(call.toolCallId, call.toolName, args);
+    if (signal.aborted) return { call, kind, text: SKIP_ABORTED, isError: true, skipped: true };
     let outcome: CallOutcome;
     if (call.toolName === 'done') {
       outcome = await this.#judgeDone(call, kind, args);
@@ -1171,6 +1625,7 @@ export class AgentLoop {
       // The model names attached files by id; the wrapper turns them into bytes for the layer.
       const { attachmentIds, ...rest } = args;
       const files = await attachmentBytes(attachmentIds, this.options.conversationId);
+      if (signal.aborted) return { call, kind, text: SKIP_ABORTED, isError: true, skipped: true };
       if ('error' in files) {
         outcome = { call, kind, text: `error NOT_FOUND (nothing dispatched)\n${files.error}`, isError: true };
       } else {

@@ -1,4 +1,5 @@
 import 'fake-indexeddb/auto';
+import { discardDraftBlobs, getBlob } from '../conversations';
 import { afterEach, describe, expect, it } from 'vitest';
 import { IDBFactory } from 'fake-indexeddb';
 import {
@@ -125,4 +126,20 @@ describe('titleFrom', () => {
     expect(long).toHaveLength(60);
     expect(long.endsWith('…')).toBe(true);
   });
+});
+
+it('drops only unsent blobs from the specified draft', async () => {
+  const sample = {
+    name: 'synthetic.txt',
+    mimeType: 'text/plain',
+    data: new Blob(['x']),
+    size: 1,
+    createdAt: new Date().toISOString(),
+  };
+  for (const id of ['abandoned', 'claimed', 'other'])
+    await putBlob({ ...sample, id, conversationId: id === 'claimed' ? 'a' : '' });
+  await discardDraftBlobs(['abandoned', 'claimed']);
+  expect(await getBlob('abandoned')).toBeUndefined();
+  expect((await getBlob('claimed'))?.conversationId).toBe('a');
+  expect(await getBlob('other')).toBeDefined();
 });

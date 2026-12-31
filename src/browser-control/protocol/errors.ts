@@ -40,6 +40,9 @@ export const ERROR_CODES = [
 
 export type ErrorCode = (typeof ERROR_CODES)[number];
 
+export const CANVAS_HINT =
+  'Use the same canvas ref in drag.from and drag.to with stroke vertices (x,y = 1–999). For a single tap use a fresh screenshot {} and a visible canvas CSS point. Verify the image afterwards.';
+
 /** Hints for the agent. They say what to do next, never to retry blindly after a delivered action. */
 export const DEFAULT_HINTS: Record<ErrorCode, string> = {
   REF_UNKNOWN: 'This ref is not known (it may be from before a restart). Take a new snapshot and choose again.',
@@ -75,7 +78,8 @@ export const DEFAULT_HINTS: Record<ErrorCode, string> = {
     'The page could not be loaded (the address does not resolve, the connection failed, or the load was aborted). Check the address, or take a snapshot to see where the tab is.',
   TAB_NOT_IN_SESSION: 'This tab is not part of the session. Use tabs list to see the session’s tabs.',
   PAGE_NOT_SUPPORTED: 'This page cannot be controlled (browser pages, the extension store and similar).',
-  CAPABILITY_DISABLED: 'This capability is turned off for the session. Only the user can turn it on.',
+  CAPABILITY_DISABLED:
+    'This route is unavailable. Use snapshot {} and an observed ref instead of a selector or blind point. For drawing, find paint-tool or paint-color by role. Use screenshot {} for the viewport map.',
   CAPTURE_FAILED: 'The page could not be observed. Try again after it has loaded.',
   INVALID_ARGUMENT: 'The arguments do not match the tool’s schema.',
   TIMEOUT: 'The operation did not finish in time.',
