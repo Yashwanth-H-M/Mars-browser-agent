@@ -5,10 +5,10 @@
 <div align="center">
   <p><strong>Open-source AI agent for Chrome and Edge</strong><br />Mars reads pages, compares tabs and runs browser tasks with your choice of model.</p>
   <p>
-    <a href="https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/download/v0.12.28/Mars-0.12.28-WXT.zip?download=1"><img src="docs/images/download.png" width="150" alt="Download Mars for Chrome and Edge" /></a>&nbsp;
+    <a href="https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/download/v0.12.29/Mars-0.12.29-WXT.zip?download=1"><img src="docs/images/download.png" width="150" alt="Download Mars for Chrome and Edge" /></a>&nbsp;
     <a href="https://mars-website-phi.vercel.app/demo.webm"><img src="docs/images/demo.png" width="134" alt="Watch demo of an earlier Mars build, 20 seconds" /></a>
   </p>
-  <p><a href="https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/tag/v0.12.28"><strong>v0.12.28</strong></a> &nbsp;·&nbsp; <a href="#quick-start">Install</a> &nbsp;·&nbsp; <a href="https://mars-website-phi.vercel.app/#demo">Try it online</a> &nbsp;·&nbsp; <a href="PRIVACY.md">Privacy</a></p>
+  <p><a href="https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/tag/v0.12.29"><strong>v0.12.29</strong></a> &nbsp;·&nbsp; <a href="#quick-start">Install</a> &nbsp;·&nbsp; <a href="https://mars-website-phi.vercel.app/#demo">Try it online</a> &nbsp;·&nbsp; <a href="PRIVACY.md">Privacy</a></p>
 </div>
 
 <a id="from-intention-to-action"></a>
@@ -34,9 +34,9 @@ You have three product tabs open and a $40 budget. Choose a mode in the side pan
 
 ## Quick start
 
-1. **[Download the v0.12.28 extension ZIP](https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/download/v0.12.28/Mars-0.12.28-WXT.zip?download=1)** and extract it. Use the folder containing `manifest.json`.
+1. **[Download the v0.12.29 extension ZIP](https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/download/v0.12.29/Mars-0.12.29-WXT.zip?download=1)** and extract it. Use the folder containing `manifest.json`.
 2. **Open your extensions page.** Enter `chrome://extensions` in Chrome 125+ or `edge://extensions` in Edge. Enable **Developer mode** and select **Load unpacked**.
-3. **Choose the extracted folder.** Confirm the Mars card shows **0.12.28**, then pin Mars to the toolbar.
+3. **Choose the extracted folder.** Confirm the Mars card shows **0.12.29**, then pin Mars to the toolbar.
 4. **Connect a model.** Open **Welcome → Model** or **Settings → Providers**. Enter your API key or start your local server. Select **Find models** and choose a model.
 5. **Try Chat on this README.** Open the Mars side panel, switch to **Chat** and ask the question below. Check the answer against the table above.
 
@@ -47,10 +47,10 @@ Which mode pauses for sensitive changes, and what does Turbo do on sites set to 
 <details>
 <summary><strong>Verify the ZIP or update an existing installation</strong></summary>
 
-Use the compiled `Mars-0.12.28-WXT.zip` asset from the [release page](https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/tag/v0.12.28). GitHub’s source archives require a build. Compare the ZIP’s SHA-256 with the [published checksum](https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/download/v0.12.28/SHA256SUMS.txt).
+Use the compiled `Mars-0.12.29-WXT.zip` asset from the [release page](https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/tag/v0.12.29). GitHub’s source archives require a build. Compare the ZIP’s SHA-256 with the [published checksum](https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/download/v0.12.29/SHA256SUMS.txt).
 
 ```text
-8c249db4572b46f360dfc993aa01aa714a7508b22024a6850c9732b939f68c89
+15100aff2f25b391a6355139ebbae287adb959192dd967a4dcd49776f0317407
 ```
 
 To update an unpacked installation, extract the new build into your existing extension folder. Select **Reload** on the Mars card and check the version.
@@ -121,7 +121,7 @@ corepack pnpm install --frozen-lockfile
 corepack pnpm build
 ```
 
-Load `dist/` as an unpacked extension. Run `corepack pnpm zip` to create `dist-zip/mars-0.12.28.zip`. Leave `WXT_AUTORUN_URL` unset for both builds.
+Load `dist/` as an unpacked extension. Run `corepack pnpm zip` to create `dist-zip/mars-0.12.29.zip`. Leave `WXT_AUTORUN_URL` unset for both builds.
 
 ## Project documentation
 
@@ -129,14 +129,18 @@ Load `dist/` as an unpacked extension. Run `corepack pnpm zip` to create `dist-z
 | :--- | :--- |
 | Understanding the code | [Architecture](BLUEPRINT.md) · [Performance and resource limits](PERFORMANCE_OPTIMIZATIONS.md) |
 | Contributing | [Setup and testing](CONTRIBUTING.md) · [Coding guidance](AGENTS.md) · [Issues](https://github.com/Yashwanth-H-M/Mars-browser-agent/issues) |
-| Checking a release | [Release history](https://github.com/Yashwanth-H-M/Mars-browser-agent/releases) · [v0.12.27 verification](README_IMPROVEMENTS.md) · [v0.12.28 CI](https://github.com/Yashwanth-H-M/Mars-browser-agent/actions/runs/53078078391) |
+| Checking a release | [Release history](https://github.com/Yashwanth-H-M/Mars-browser-agent/releases) · [v0.12.27 verification](README_IMPROVEMENTS.md) · [v0.12.29 CI](https://github.com/Yashwanth-H-M/Mars-browser-agent/actions/runs/53108534623) |
 
 <details>
-<summary><strong>What changed in v0.12.28</strong></summary>
+<summary><strong>What changed in v0.12.29</strong></summary>
 
-The toolbar, side panel, welcome screen, settings, notifications and documentation now share the website’s orange Mars logo. Permissions and agent behavior are unchanged. The [release workflow](https://github.com/Yashwanth-H-M/Mars-browser-agent/actions/runs/53078078326) verified the packaged icons and manifest. Native browser acceptance and live providers were not retested for this branding update.
+**One panel per window.** Open Mars once. Switching between tabs assigned to the same task follows its conversation and status. Other tabs show their own context. Switching can clear an unsent draft. Closing the panel keeps it closed until you open it again.
 
-The [previous release](https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/tag/v0.12.27) introduced page-aware Chat and automatic Turbo execution. Its [recorded CI run](https://github.com/Yashwanth-H-M/Mars-browser-agent/actions/runs/52961971260) passed 1,171 offline tests and skipped four live-provider tests.
+**Longer Turbo runs.** Turbo no longer inherits the old unmarked eight-turn cap. Resumed runs without a fixed limit ignore stale counters. Explicit custom limits still apply. Set **Settings → General → Turn limit → None** to remove one. Mars still pauses after eight turns without verified progress or new evidence.
+
+The [release workflow](https://github.com/Yashwanth-H-M/Mars-browser-agent/actions/runs/53108534684) checks the ZIP, panel manifest, icons and public download. Native browser tab switching and live providers were not verified for this release.
+
+[Previous release v0.12.28](https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/tag/v0.12.28) · [v0.12.27 verification](README_IMPROVEMENTS.md)
 
 </details>
 
