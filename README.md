@@ -6,7 +6,7 @@
   <p><strong>Open-source AI agent for Chrome and Edge</strong><br />Mars reads pages, compares tabs and runs browser tasks with your choice of model.</p>
   <p>
     <a href="https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/download/v0.12.29/Mars-0.12.29-WXT.zip?download=1"><img src="docs/images/download.png" width="150" alt="Download Mars for Chrome and Edge" /></a>&nbsp;
-    <a href="https://mars-website-phi.vercel.app/demo.webm"><img src="docs/images/demo.png" width="134" alt="Watch demo of an earlier Mars build, 20 seconds" /></a>
+    <a href="https://mars-website-phi.vercel.app/we-asked-mars.mp4"><img src="docs/images/demo.png" width="134" alt="Watch We asked Mars about Mars, a 16-second edit of an earlier Auto mode run" /></a>
   </p>
   <p><a href="https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/tag/v0.12.29"><strong>v0.12.29</strong></a> &nbsp;·&nbsp; <a href="#quick-start">Install</a> &nbsp;·&nbsp; <a href="https://mars-website-phi.vercel.app/#demo">Try it online</a> &nbsp;·&nbsp; <a href="PRIVACY.md">Privacy</a></p>
 </div>
@@ -59,14 +59,17 @@ To update an unpacked installation, extract the new build into your existing ext
 
 ## See Mars at work
 
-> “Read the Earth page, switch to the Mars tab and compare their rotation periods. How many minutes longer is one rotation on Mars?”
+**How much longer does a single rotation take on Mars than on Earth?** Mars read NASA’s Earth page, switched to the Mars tab and opened the “Orbit and Rotation” section.
 
 <p align="center">
-  <a href="https://mars-website-phi.vercel.app/demo.webm"><img src="docs/images/comparison.webp" width="730" alt="Mars side panel next to NASA’s Earth page, with Mars open in a second tab" /></a><br />
-  <a href="https://mars-website-phi.vercel.app/demo.webm"><strong>▶ Watch the 20-second comparison</strong></a> · Recorded on an earlier build
+  <a href="https://mars-website-phi.vercel.app/we-asked-mars.mp4"><img src="docs/images/we-asked-mars.webp" width="416" alt="We asked Mars about Mars. Play the NASA comparison." /></a><br />
+  <a href="https://mars-website-phi.vercel.app/we-asked-mars.mp4"><strong>▶ Watch “We asked Mars about Mars”</strong></a> &nbsp;·&nbsp; 0:16 &nbsp;·&nbsp; <a href="docs/media/we-asked-mars.mp4">MP4 on GitHub</a><br />
+  <sub>Recorded in Auto mode on an earlier build · 48-second run edited to 16 seconds</sub>
 </p>
 
-Mars reads the tabs you share, checks which controls it can use and verifies what changed after each action. You can follow progress in the side panel and inspect redacted logs when a step fails. Mars also supports sliders, gestures and selected drawing surfaces. Its controls stay inside the browser.
+**About 42 minutes.** NASA’s rounded figures give 24.6 hours for Mars and 23.9 hours for Earth. Mars converted the 0.7-hour difference to minutes.
+
+You can follow each step in the side panel and inspect a redacted log if a step fails. Mars checks which controls it can use and verifies the result after each action. Its browser controls also support sliders, gestures and drawing on selected surfaces.
 
 [Follow a request through the code →](BLUEPRINT.md)
 
