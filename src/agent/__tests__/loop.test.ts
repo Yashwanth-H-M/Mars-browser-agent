@@ -626,7 +626,12 @@ it('replans from a fresh snapshot after a stale read and never fires its queued 
 });
 
 it('preserves stored custom caps and defaults to no fixed turn limit', () => {
-  expect(turnBudget(mergeSettings({ turnCap: 8 }), 'auto')).toBe(8);
+  const legacy = mergeSettings({ turnCap: 8 });
+  expect(turnBudget(legacy, 'auto')).toBeNull();
+  expect(turnBudget(legacy, 'ask')).toBe(8);
+  expect(turnBudget(mergeSettings({ ...legacy, theme: 'dark' }), 'auto')).toBeNull();
+  expect(turnBudget(mergeSettings({ turnCap: 8, adaptiveTurns: false }), 'auto')).toBe(8);
+  expect(turnBudget(mergeSettings({ turnCap: 6 }), 'auto')).toBe(6);
   expect(turnBudget(mergeSettings({ turnCap: 6 }), 'ask')).toBe(6);
   expect(turnBudget(mergeSettings({}), 'auto')).toBeNull();
   expect(turnBudget(mergeSettings({}), 'ask')).toBeNull();
@@ -697,7 +702,7 @@ it.each(['fixed', 'idle'])('allows no new action turn after a plain reply at the
   expect(scripted.calls.at(-1)?.tools.map(t => t.name)).toEqual(['done']);
 });
 
-it('continues beyond forty with verified progress and no fixed cap', async () => {
+it.each(['fresh', 'legacy', 'resumed'])('continues beyond forty verified turns in Turbo (%s)', async scenario => {
   const layer = new FakeLayer({
     set: () => ok('edited', { receipt: receipt({ action: 'set', postcondition: { status: 'met' } }) }),
   });
@@ -706,7 +711,25 @@ it('continues beyond forty with verified progress and no fixed cap', async () =>
   }));
   const { loop, scripted } = await setup([...edits, done()], layer, {
     adaptiveTurns: true,
-    turnCap: turnBudget(mergeSettings({}), 'auto'),
+    mode: () => 'auto',
+    turnCap: turnBudget(mergeSettings(scenario === 'fresh' ? {} : { turnCap: 8 }), 'auto'),
+    restore:
+      scenario === 'resumed'
+        ? {
+            debt: [],
+            guards: EMPTY_GUARDS,
+            progress: {
+              version: 1,
+              goalId: null,
+              remaining: 2,
+              idleRemaining: 7,
+              pending: 0,
+              verified: 0,
+              sources: [],
+              acted: false,
+            },
+          }
+        : undefined,
   });
   expect((await loop.run()).status).toBe('done');
   expect(loop.progress).toMatchObject({ remaining: null, verified: 41, pending: 0 });

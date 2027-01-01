@@ -90,9 +90,12 @@ export function mergeSettings(stored: unknown): Settings {
     ...DEFAULT_SETTINGS,
     ...(stored && typeof stored === 'object' ? (stored as Partial<Settings>) : {}),
   };
-  // Old installs persisted the default 8 as well as user choices. Either is a hard limit.
-  if (stored && typeof stored === 'object' && 'turnCap' in stored)
-    merged.adaptiveTurns = 'adaptiveTurns' in stored && stored.adaptiveTurns === true;
+  // Before the limit selector, Mars saved 8 even when the user never chose a cap.
+  // Keep that ambiguous value distinct from an explicit Custom → 8 across unrelated saves.
+  if (stored && typeof stored === 'object' && 'turnCap' in stored) {
+    if (stored.turnCap === 8 && !('adaptiveTurns' in stored)) delete merged.adaptiveTurns;
+    else merged.adaptiveTurns = 'adaptiveTurns' in stored && stored.adaptiveTurns === true;
+  }
   if (!merged.customPrompts || !Array.isArray(merged.customPrompts) || merged.customPrompts.length === 0) {
     merged.customPrompts = DEFAULT_PROMPT_PRESETS;
   } else {
@@ -117,8 +120,9 @@ export function mergeSettings(stored: unknown): Settings {
 }
 
 // Keep the legacy preference field. Adaptive mode has a progress guard but no fixed ceiling.
-export function turnBudget(settings: Settings, _mode: PermissionMode): number | null {
+export function turnBudget(settings: Settings, mode: PermissionMode): number | null {
   if (settings.adaptiveTurns === true) return null;
+  if (mode === 'auto' && settings.adaptiveTurns === undefined && settings.turnCap === 8) return null;
   return Number.isInteger(settings.turnCap) && settings.turnCap > 0 ? Math.min(500, settings.turnCap) : 8;
 }
 

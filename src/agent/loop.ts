@@ -266,7 +266,11 @@ export class AgentLoop {
     this.writer = new RunWriter(options.conversationId, options.runId);
     this.guards = new Guards(options.restore?.guards);
     const previous = options.restore?.progress;
-    this.#limit = Math.min(options.turnCap ?? Infinity, previous?.remaining ?? Infinity);
+    // A resumed Turbo run can carry a finite balance from before the limit was removed.
+    this.#limit =
+      options.turnCap === null && options.mode?.() === 'auto'
+        ? Infinity
+        : Math.min(options.turnCap ?? Infinity, previous?.remaining ?? Infinity);
     this.#goal = previous
       ? structuredClone(previous)
       : {

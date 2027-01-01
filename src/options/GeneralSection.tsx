@@ -95,6 +95,7 @@ export function UiLanguageRow() {
 
 export function GeneralSection() {
   const settings = useStorage(settingsStorage, DEFAULT_SETTINGS);
+  const legacy = settings.adaptiveTurns === undefined && settings.turnCap === 8;
   return (
     <div className="flex flex-col gap-6">
       <h2 className="sr-only">{t('settings.nav.general')}</h2>
@@ -103,16 +104,21 @@ export function GeneralSection() {
         <SettingsRow label={t('agent.adaptive')} description={t('agent.adaptiveHint')}>
           <Select
             aria-label={t('agent.adaptive')}
-            value={settings.adaptiveTurns ? 'none' : 'custom'}
+            value={legacy ? 'legacy' : settings.adaptiveTurns ? 'none' : 'custom'}
             onChange={e => {
               const adaptiveTurns = e.target.value === 'none';
               void settingsStorage.set(s => ({ ...s, adaptiveTurns }));
             }}>
+            {legacy && (
+              <option value="legacy" disabled>
+                {t('composer.modeAutoShort')} · {t('agent.none')} / {t('composer.modeAskShort')} · 8
+              </option>
+            )}
             <option value="none">{t('agent.none')}</option>
             <option value="custom">{t('agent.custom')}</option>
           </Select>
         </SettingsRow>
-        {!settings.adaptiveTurns && (
+        {!legacy && !settings.adaptiveTurns && (
           <SettingsRow label={t('agent.turnCap')} description={t('agent.turnCapHint')}>
             <Input
               aria-label={t('agent.turnCap')}
