@@ -1,3 +1,5 @@
+<img src="public/mars.svg" width="44" height="44" alt="Mars" />
+
 # Contributing to Mars
 
 Start with the [architecture](BLUEPRINT.md), [project conventions](AGENTS.md) and [security policy](SECURITY.md). Keep one behavior change per pull request and include a test that demonstrates the result.

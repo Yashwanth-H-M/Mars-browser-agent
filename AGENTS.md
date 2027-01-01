@@ -1,3 +1,5 @@
+<img src="public/mars.svg" width="44" height="44" alt="Mars" />
+
 # Working on Mars
 
 Mars v0.12.27 is a Manifest V3 browser extension. For the user-visible contract, start with [README](README.md), [Security](SECURITY.md) and [Privacy](PRIVACY.md). Use [the architecture map](BLUEPRINT.md) to trace a request.

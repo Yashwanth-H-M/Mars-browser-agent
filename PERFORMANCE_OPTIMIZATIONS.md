@@ -1,3 +1,5 @@
+<img src="public/mars.svg" width="44" height="44" alt="Mars" />
+
 # Performance and resource limits
 
 Mars v0.12.27 limits concurrent reads, reduces repeated page content and queues requests to local models. The values below are implementation limits. There is no verified latency, token-saving percentage or comparison against another browser agent for this build.

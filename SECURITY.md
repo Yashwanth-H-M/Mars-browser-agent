@@ -1,3 +1,5 @@
+<img src="public/mars.svg" width="44" height="44" alt="Mars" />
+
 # Mars security policy
 
 ## Report a vulnerability

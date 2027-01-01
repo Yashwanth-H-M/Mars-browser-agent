@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="public/icon-128.png" width="104" alt="Mars icon" />
+  <img src="public/mars.svg" width="104" alt="Mars" />
   <h1>Mars</h1>
   <p><strong>Autonomous Browser Intelligence</strong></p>
   <p>Turn a natural-language goal into a browser workflow. Ask about the page, guide an agent, or let Mars work through routine tasks in your own browser.</p>

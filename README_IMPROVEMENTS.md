@@ -1,3 +1,5 @@
+<img src="public/mars.svg" width="44" height="44" alt="Mars" />
+
 # Mars v0.12.27 changes and verification
 
 [Setup and modes](README.md) · [Source commit](https://github.com/Yashwanth-H-M/Mars-browser-agent/commit/4873ff2964088184108f6314b95b03d12f64c853) · [Merge into main](https://github.com/Yashwanth-H-M/Mars-browser-agent/pull/1)
