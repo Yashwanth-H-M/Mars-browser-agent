@@ -10,7 +10,7 @@ Include the Mars version or commit, browser version, operating system, mode, sit
 
 ## How actions are handled
 
-These are the intended decisions in **v0.12.28** on an unrestricted site. The classifier uses accessible names, field metadata and page structure. A site can attach unexpected behavior to an ordinary control.
+These are the intended decisions in **v0.12.29** on an unrestricted site. The classifier uses accessible names, field metadata and page structure. A site can attach unexpected behavior to an ordinary control.
 
 | Action | Chat | Agent | Turbo |
 | --- | --- | --- | --- |

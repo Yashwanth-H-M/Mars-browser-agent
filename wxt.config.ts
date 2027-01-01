@@ -50,8 +50,8 @@ export default defineConfig({
     },
     'build:manifestGenerated': (_wxt, manifest) => {
       if (manifest.background) (manifest.background as { type?: string }).type = 'module';
-      // No panel by default: the worker enables it per tab with a path.
-      delete (manifest as { side_panel?: unknown }).side_panel;
+      // Only the window owns the panel. A per-tab path would create a separate, initially closed instance.
+      manifest.side_panel = { default_path: 'sidepanel.html' };
     },
   },
   vite: env => ({

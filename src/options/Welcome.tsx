@@ -30,11 +30,8 @@ export function Welcome() {
   useEffect(() => {
     void chrome.tabs
       .getCurrent()
-      .then(async tab => {
-        if (tab?.id !== undefined) {
-          await chrome.sidePanel.setOptions({ tabId: tab.id, enabled: true, path: 'sidepanel.html' });
-          tabId.current = tab.id;
-        }
+      .then(tab => {
+        tabId.current = tab?.id;
       })
       .catch(() => setOpened('Use the Mars toolbar icon to open your workspace.'));
   }, []);
@@ -43,7 +40,7 @@ export function Welcome() {
     if (tabId.current !== undefined)
       void chrome.sidePanel
         .open({ tabId: tabId.current })
-        .then(() => setOpened('Workspace open. Switch to any public page and open Mars there to start a task.'))
+        .then(() => setOpened('Workspace open. Switch to a public page to start a task.'))
         .catch(fallback);
     else fallback();
     void settingsStorage.set(s => ({ ...s, onboarded: true }));

@@ -26,6 +26,7 @@ import type { ReasoningEffort } from '@src/llm/catalogue';
 import { useStorage } from '@src/ui/hooks';
 import { setLanguage, t, useLanguage } from '@src/ui/i18n';
 import { applyTheme } from '@src/ui/theme';
+import { watchActiveTab } from './active-tab';
 import { PanelClient, panelTabId } from './client';
 import { Composer, pickModel, sameModel, shortcutOptions } from './Composer';
 import type { LauncherItem, ModelChoice, PendingFile } from './Composer';
@@ -65,7 +66,7 @@ const STARTERS = [
 
 /**
  * Brings a conversation's own tab to the front with its panel open. `sidePanel.open` needs the user's gesture, so it is
- * called before any await; the conversation's panel is already enabled on its tabs.
+ * called before any await; with no tab-specific overrides, Chrome opens the global panel in the target window.
  */
 function showTab(tabId: number): void {
   chrome.sidePanel.open({ tabId }).catch(() => undefined);
@@ -76,28 +77,39 @@ function showTab(tabId: number): void {
 }
 
 export function App() {
+  const [active, setActive] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    if (import.meta.env.WXT_AUTORUN_URL && /[#&]tab=\d+/.test(location.hash)) {
+      void panelTabId().then(setActive);
+      return;
+    }
+    return watchActiveTab(setActive);
+  }, []);
+  // Reset the view and its draft on a tab switch. The worker retains the run and journal.
+  return active === null ? null : <TabPanel key={active} tabId={active} />;
+}
+
+function TabPanel({ tabId }: { tabId: number }) {
   const [client, setClient] = useState<PanelClient | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [state, dispatch] = useReducer(reduce, INITIAL);
   // Mode, model and effort chosen before the first message of a new conversation.
   const [draftMode, setDraftMode] = useState<PermissionMode | null>(null);
-  useEffect(() => {
-    let created: PanelClient | null = null;
-    panelTabId()
-      .then(tabId => {
-        installTestHook(tabId);
-        created = new PanelClient(tabId);
-        created.onEvent(event => {
-          // An export arrives as Markdown for this panel, and is saved as a file.
-          if (event.type === 'export') downloadText(event.filename, event.markdown);
-          dispatch(event);
-        });
-        created.subscribe();
-        setClient(created);
-      })
-      .catch(error => setFailure(String(error)));
-    return () => created?.close();
-  }, []);
+  useLayoutEffect(() => {
+    const created = new PanelClient(tabId);
+    try {
+      installTestHook(tabId);
+      created.onEvent(event => {
+        if (event.type === 'export') downloadText(event.filename, event.markdown);
+        dispatch(event);
+      });
+      created.subscribe();
+      setClient(created);
+    } catch (error) {
+      setFailure(String(error));
+    }
+    return () => created.close();
+  }, [tabId]);
   return (
     <Workspace
       key={state.draftId}

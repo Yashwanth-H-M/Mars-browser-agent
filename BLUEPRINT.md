@@ -1,6 +1,6 @@
 <img src="public/mars.svg" width="44" height="44" alt="Mars" />
 
-# Mars v0.12.28 architecture
+# Mars v0.12.29 architecture
 
 Mars is a Manifest V3 extension. The side panel displays a conversation. The background service worker owns the run. The model proposes steps, and the browser layer checks and executes supported actions.
 
@@ -23,6 +23,10 @@ flowchart TD
 ```
 
 The diagram shows the two model paths. Chat uses the same deterministic observation layer in a short-lived session. It exposes no browser tools to the model.
+
+## Panel and tab ownership
+
+Chrome opens one [side panel](src/extension/panel.ts) per window on a user gesture. The [active tab watcher](src/side-panel/active-tab.ts) follows that window. When its active tab changes, the panel subscribes to the conversation that [TabScope](src/extension/bindings.ts) assigns to the tab. Group membership alone grants no access. Switching tabs replaces the composer view, which can clear an unsent draft. Closing the panel leaves the worker in control of the run.
 
 ## From the panel to a request
 

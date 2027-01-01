@@ -86,6 +86,8 @@ export interface PanelConnection {
   conversationId: string | null;
   sink: Sink;
   unsubscribe?: () => void;
+  closed?: boolean;
+  subscription?: symbol;
 }
 
 interface ActiveRun {
@@ -215,11 +217,16 @@ export class RunManager {
       for (const tabId of removed) if (session.hasTab(tabId)) await session.unshareTab(tabId).catch(() => undefined);
     }
     this.emit(conversationId, { type: 'tabs', tabs: await this.scope.scopeTabs(conversationId) });
-    // A tab that joined, by @ or by a drag, brings its open panel along: the panel shows the tab's conversation,
-    // whichever it showed before.
+    // Scope can change after activation. Never infer ownership from a Chrome group ID.
     for (const connection of this.connections) {
-      if (connection.tabId !== null && added.includes(connection.tabId) && connection.conversationId !== conversationId)
-        await this.#subscribe(connection, connection.tabId, conversationId);
+      const id = connection.tabId;
+      if (id === null) continue;
+      if (
+        (added.includes(id) && connection.conversationId !== conversationId) ||
+        (removed.includes(id) && connection.conversationId === conversationId)
+      ) {
+        await this.#subscribe(connection, id);
+      }
     }
   }
 
@@ -799,13 +806,20 @@ export class RunManager {
     requested?: string | null,
     sinceSeq?: number,
   ): Promise<void> {
+    if (connection.closed) return;
+    const ticket = Symbol();
+    connection.subscription = ticket;
+    const obsolete = () => connection.closed || connection.subscription !== ticket;
     connection.tabId = tabId;
     const conversationId =
       requested !== undefined && requested !== null ? requested : await this.scope.conversationOf(tabId);
+    if (obsolete()) return;
     connection.unsubscribe?.();
     connection.unsubscribe = undefined;
     connection.conversationId = conversationId;
-    if (!conversationId || !(await getConversation(conversationId))) {
+    const existing = conversationId && (await getConversation(conversationId));
+    if (obsolete()) return;
+    if (!conversationId || !existing) {
       connection.conversationId = null;
       this.journal.direct(null, connection.sink, { type: 'bound', conversationId: null });
       this.journal.direct(null, connection.sink, {
@@ -821,7 +835,7 @@ export class RunManager {
     }
     await this.journal.ready(conversationId);
     // A later subscribe of the same panel, made while this one waited, has the last word.
-    if (connection.conversationId !== conversationId) return;
+    if (obsolete() || connection.conversationId !== conversationId) return;
     // Another subscribe to the same conversation may have finished meanwhile; its subscription goes.
     // (Read through a second reference: the compiler keeps the `undefined` it saw before the await.)
     const current: PanelConnection = connection;
@@ -835,11 +849,12 @@ export class RunManager {
       return;
     }
     this.journal.direct(conversationId, connection.sink, { type: 'bound', conversationId });
-    this.journal.direct(conversationId, connection.sink, await this.snapshot(conversationId));
-    this.journal.direct(conversationId, connection.sink, {
-      type: 'tabs',
-      tabs: await this.scope.scopeTabs(conversationId),
-    });
+    const snapshot = await this.snapshot(conversationId);
+    if (obsolete()) return;
+    this.journal.direct(conversationId, connection.sink, snapshot);
+    const tabs = await this.scope.scopeTabs(conversationId);
+    if (obsolete()) return;
+    this.journal.direct(conversationId, connection.sink, { type: 'tabs', tabs });
     this.#deliverSelections(connection, tabId);
     this.#handBack(conversationId, connection);
   }

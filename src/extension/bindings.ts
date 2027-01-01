@@ -4,7 +4,6 @@
 import { siteOf } from '@src/browser-control';
 import type { RunStatus } from '@src/store/types';
 import type { ScopeTab } from '@src/ui/protocol';
-import { PANEL_PATH } from './panel';
 
 const KEY = 'nb.scope';
 
@@ -117,8 +116,7 @@ export class TabScope {
   }
 
   /**
-   * Shares a tab with a conversation, as one operation: the tab joins the conversation's group, the conversation's
-   * panel is enabled on it, and it is bound. A tab on a blocked site stays out; a tab another conversation owns is
+   * Binds a shared tab and joins the conversation’s group. A tab on a blocked site stays out; a tab another conversation owns is
    * refused unless `move` says the user agreed.
    */
   async add(
@@ -135,26 +133,18 @@ export class TabScope {
     const current = state.tabs[tabId];
     if (current && current.conversationId !== conversationId) {
       if (!options.move) return { ok: false, reason: 'owned', owner: current.conversationId };
-      // The panel stays: disabling it would close the panel the user is looking at (a conversation from Recent tasks
-      // taken up in this tab), and enabling it again does not reopen it.
-      await this.remove(current.conversationId, tabId, { ungroup: false, keepPanel: true });
+      await this.remove(current.conversationId, tabId, { ungroup: false });
     }
     if (current?.conversationId === conversationId) return { ok: true };
     state.tabs[tabId] = { conversationId, origin };
     await save();
     await this.#group(conversationId, tab);
-    // Enable the panel on the explicitly shared tab.
-    await chrome.sidePanel.setOptions({ tabId, path: PANEL_PATH, enabled: true }).catch(() => undefined);
     this.hooks.changed(conversationId, [tabId], []);
     return { ok: true };
   }
 
-  /** Unshares a tab: it leaves the group, its panel is disabled, and it stays open. */
-  async remove(
-    conversationId: string,
-    tabId: number,
-    options: { ungroup?: boolean; keepPanel?: boolean } = {},
-  ): Promise<void> {
+  /** Unshares a tab: it leaves the group and stays open. */
+  async remove(conversationId: string, tabId: number, options: { ungroup?: boolean } = {}): Promise<void> {
     const state = await load();
     if (state.tabs[tabId]?.conversationId !== conversationId) return;
     delete state.tabs[tabId];
@@ -164,7 +154,6 @@ export class TabScope {
       await chrome.tabs.ungroup(tabId).catch(() => undefined);
       this.#grouping.delete(tabId);
     }
-    if (!options.keepPanel) await chrome.sidePanel.setOptions({ tabId, enabled: false }).catch(() => undefined);
     await chrome.action.setBadgeText({ tabId, text: '' }).catch(() => undefined);
     this.hooks.changed(conversationId, [], [tabId]);
   }
@@ -172,7 +161,7 @@ export class TabScope {
   /** Moves a tab out of its conversation to none, keeping its panel (New chat on a tab). */
   async detach(tabId: number): Promise<void> {
     const owner = await this.conversationOf(tabId);
-    if (owner) await this.remove(owner, tabId, { keepPanel: true });
+    if (owner) await this.remove(owner, tabId);
   }
 
   /**
@@ -188,7 +177,7 @@ export class TabScope {
         delete state.tabs[tabId];
         await chrome.tabs.remove(tabId).catch(() => undefined);
       } else {
-        await this.remove(conversationId, tabId, { keepPanel: b.origin === 'start' });
+        await this.remove(conversationId, tabId);
       }
     }
     delete state.groups[conversationId];

@@ -2,7 +2,7 @@
 
 # Mars privacy guide
 
-Mars v0.12.28 runs as a browser extension. It does not require a Mars account. The model or transcription service you select can receive data from your browser. Review your provider’s retention and training terms before using a private page.
+Mars v0.12.29 runs as a browser extension. It does not require a Mars account. The model or transcription service you select can receive data from your browser. Review your provider’s retention and training terms before using a private page.
 
 ## What leaves the browser
 

@@ -2,7 +2,7 @@
 
 # Performance and resource limits
 
-Mars v0.12.28 limits concurrent reads, reduces repeated page content and queues requests to local models. The values below are implementation limits. There is no verified latency, token-saving percentage or comparison against another browser agent for this build.
+Mars v0.12.29 limits concurrent reads, reduces repeated page content and queues requests to local models. The values below are implementation limits. There is no verified latency, token-saving percentage or comparison against another browser agent for this build.
 
 ## How work is scheduled
 
@@ -48,3 +48,7 @@ corepack pnpm exec vitest run src/agent/__tests__/loop.test.ts src/llm/__tests__
 4. Publish the number of attempts, completion rate and timing distribution for each build. Include failures and the procedure. Keep offline test duration separate from browser-task timing.
 
 See [verification status](README_IMPROVEMENTS.md) for the evidence available today.
+
+## Turn limits
+
+New installs have no fixed turn cap by default. Turbo also ignores the old unmarked default of eight and any stale remaining count when running without a cap. Agent preserves the old limit on those installations. Explicit Custom limits still apply. Choose **Settings → General → Turn limit → None** to remove a custom cap. The separate safeguard pauses after eight turns without a verified step or new task evidence.

@@ -24,6 +24,7 @@ export function listenForPanels(manager: RunManager): void {
     manager.connections.add(connection);
     port.onDisconnect.addListener(() => {
       open = false;
+      connection.closed = true;
       manager.connections.delete(connection);
       connection.unsubscribe?.();
     });

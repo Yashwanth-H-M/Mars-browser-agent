@@ -1,6 +1,5 @@
 import { expect, it, vi } from 'vitest';
 import { TabScope } from '../bindings';
-vi.mock('../panel', () => ({ PANEL_PATH: 'sidepanel.html' }));
 
 it('does not let group changes grant or move a tab between conversations', async () => {
   let update!: (id: number, info: { groupId: number }) => void;
@@ -9,6 +8,7 @@ it('does not let group changes grant or move a tab between conversations', async
     groups: { a: { groupId: 7, windowId: 1 }, b: { groupId: 8, windowId: 1 } },
   };
   const changed = vi.fn();
+  const setOptions = vi.fn().mockResolvedValue(undefined);
   vi.stubGlobal('chrome', {
     storage: { session: { get: async () => ({ 'nb.scope': stored }), set: async () => {} } },
     tabs: {
@@ -29,7 +29,7 @@ it('does not let group changes grant or move a tab between conversations', async
       group: async () => 8,
       ungroup: async () => {},
     },
-    sidePanel: { setOptions: async () => {} },
+    sidePanel: { setOptions },
     action: { setBadgeText: async () => {} },
   });
   try {
@@ -45,6 +45,10 @@ it('does not let group changes grant or move a tab between conversations', async
     expect(await scope.add('b', 2, 'user')).toEqual({ ok: true });
     update(2, { groupId: 8 });
     expect(await scope.tabsOf('b')).toEqual([2]);
+    expect(await scope.add('b', 4, 'agent')).toEqual({ ok: true });
+    expect(await scope.conversationOf(4)).toBe('b');
+    await scope.remove('b', 4);
+    expect(setOptions).not.toHaveBeenCalled();
   } finally {
     vi.unstubAllGlobals();
   }
