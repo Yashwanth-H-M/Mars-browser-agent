@@ -1,6 +1,6 @@
 <img src="public/mars.svg" width="44" height="44" alt="Mars" />
 
-# Mars v0.12.27 architecture
+# Mars v0.12.28 architecture
 
 Mars is a Manifest V3 extension. The side panel displays a conversation. The background service worker owns the run. The model proposes steps, and the browser layer checks and executes supported actions.
 

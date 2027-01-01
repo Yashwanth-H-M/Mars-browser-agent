@@ -2,7 +2,7 @@
 
 # Working on Mars
 
-Mars v0.12.27 is a Manifest V3 browser extension. For the user-visible contract, start with [README](README.md), [Security](SECURITY.md) and [Privacy](PRIVACY.md). Use [the architecture map](BLUEPRINT.md) to trace a request.
+Mars v0.12.28 is a Manifest V3 browser extension. For the user-visible contract, start with [README](README.md), [Security](SECURITY.md) and [Privacy](PRIVACY.md). Use [the architecture map](BLUEPRINT.md) to trace a request.
 
 ## Project boundaries
 

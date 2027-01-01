@@ -1,0 +1,49 @@
+name: Publish Mars v0.12.28
+on:
+  push:
+    branches: [main]
+    paths: [.github/workflows/release-v0.12.28.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      COREPACK_ENABLE_DOWNLOAD_PROMPT: '0'
+    steps:
+      # Actions are pinned to a commit, not a tag that could be moved.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        # check-latest takes the newest 24.x, not the older one cached on the runner, so engines.node is met.
+        with:
+          node-version: 24
+          check-latest: true
+      # corepack runs the pnpm version pinned in package.json (packageManager).
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm exec prettier --check .
+      - run: pnpm lint
+      - run: pnpm type-check
+      - run: pnpm test
+      - run: pnpm zip
+      - name: Verify extension and package
+        run: |
+          cp dist-zip/mars-0.12.28.zip Mars-0.12.28-WXT.zip
+          unzip -tq Mars-0.12.28-WXT.zip
+          unzip -p Mars-0.12.28-WXT.zip manifest.json | jq -e '.version == "0.12.28" and .manifest_version == 3'
+          for file in mars.svg icon-{16,24,32,48,128}.png; do
+            unzip -p Mars-0.12.28-WXT.zip "$file" | cmp - "public/$file"
+          done
+          sha256sum Mars-0.12.28-WXT.zip > SHA256SUMS.txt
+      - name: Publish verified ZIP and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v0.12.28 Mars-0.12.28-WXT.zip SHA256SUMS.txt \
+            --target "$GITHUB_SHA" --title "Mars v0.12.28" --latest \
+            --notes-file releases/v0.12.28-notes.md

@@ -2,7 +2,7 @@
 
 # Performance and resource limits
 
-Mars v0.12.27 limits concurrent reads, reduces repeated page content and queues requests to local models. The values below are implementation limits. There is no verified latency, token-saving percentage or comparison against another browser agent for this build.
+Mars v0.12.28 limits concurrent reads, reduces repeated page content and queues requests to local models. The values below are implementation limits. There is no verified latency, token-saving percentage or comparison against another browser agent for this build.
 
 ## How work is scheduled
 
