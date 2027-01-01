@@ -132,7 +132,7 @@ Load `dist/` as an unpacked extension. Run `corepack pnpm zip` to create `dist-z
 | :--- | :--- |
 | Understanding the code | [Architecture](BLUEPRINT.md) · [Performance and resource limits](PERFORMANCE_OPTIMIZATIONS.md) |
 | Contributing | [Setup and testing](CONTRIBUTING.md) · [Coding guidance](AGENTS.md) · [Issues](https://github.com/Yashwanth-H-M/Mars-browser-agent/issues) |
-| Checking a release | [Release history](https://github.com/Yashwanth-H-M/Mars-browser-agent/releases) · [v0.12.27 verification](README_IMPROVEMENTS.md) · [v0.12.29 CI](https://github.com/Yashwanth-H-M/Mars-browser-agent/actions/runs/53108534623) |
+| Checking a release | [v0.12.29 verification](README_IMPROVEMENTS.md) · [Release notes](releases/v0.12.29-notes.md) · [CI results](https://github.com/Yashwanth-H-M/Mars-browser-agent/actions/runs/53108534623) · [Release history](https://github.com/Yashwanth-H-M/Mars-browser-agent/releases) |
 
 <details>
 <summary><strong>What changed in v0.12.29</strong></summary>
@@ -141,9 +141,9 @@ Load `dist/` as an unpacked extension. Run `corepack pnpm zip` to create `dist-z
 
 **Longer Turbo runs.** Turbo no longer inherits the old unmarked eight-turn cap. Resumed runs without a fixed limit ignore stale counters. Explicit custom limits still apply. Set **Settings → General → Turn limit → None** to remove one. Mars still pauses after eight turns without verified progress or new evidence.
 
-The [release workflow](https://github.com/Yashwanth-H-M/Mars-browser-agent/actions/runs/53108534684) checks the ZIP, panel manifest, icons and public download. Native browser tab switching and live providers were not verified for this release.
+The [release workflow](https://github.com/Yashwanth-H-M/Mars-browser-agent/actions/runs/53108534684) checked the ZIP, side panel manifest, icons and public download. Native tab switching and live model calls were outside those automated checks.
 
-[Previous release v0.12.28](https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/tag/v0.12.28) · [v0.12.27 verification](README_IMPROVEMENTS.md)
+[Previous release v0.12.28](https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/tag/v0.12.28) · [v0.12.27 verification](README_IMPROVEMENTS.md#mars-v01227-changes-and-verification)
 
 </details>
 

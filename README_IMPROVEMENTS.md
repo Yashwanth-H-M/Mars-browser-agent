@@ -1,12 +1,40 @@
 <img src="public/mars.svg" width="44" height="44" alt="Mars" />
 
-# Mars v0.12.27 changes and verification
+# Mars release verification
+
+[Install Mars](README.md#quick-start) · [Release notes](releases/v0.12.29-notes.md) · [All releases](https://github.com/Yashwanth-H-M/Mars-browser-agent/releases)
+
+## Mars v0.12.29
+
+[Release v0.12.29](https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/tag/v0.12.29) was built from [`aa5281e`](https://github.com/Yashwanth-H-M/Mars-browser-agent/commit/aa5281eb8fa466c34a7f8c27a679f606c1f5ee7b). This release keeps the side panel connected across task tabs and removes the old implicit eight-turn cap in Turbo. Explicit limits and the no-progress safeguard still apply.
+
+| Check | Evidence |
+| --- | --- |
+| [Continuous integration](https://github.com/Yashwanth-H-M/Mars-browser-agent/actions/runs/53108534623) | Formatting, lint, type checking, offline tests and the extension build passed. |
+| [Release packaging](https://github.com/Yashwanth-H-M/Mars-browser-agent/actions/runs/53108534684) | The workflow verified ZIP integrity, Manifest V3, version 0.12.29, the side panel path and file, and the packaged icons. |
+| [Public download](https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/download/v0.12.29/Mars-0.12.29-WXT.zip?download=1) | The workflow downloaded the published ZIP and [checksum file](https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/download/v0.12.29/SHA256SUMS.txt) and compared each with its build output. Both matched. |
+
+**SHA-256 for `Mars-0.12.29-WXT.zip`**
+
+```text
+15100aff2f25b391a6355139ebbae287adb959192dd967a4dcd49776f0317407
+```
+
+The automated checks did not exercise tab switching in a real browser or call live model providers. See the [browser test guide](CONTRIBUTING.md#test-the-browser-path) to check those paths separately.
+
+### About the demo
+
+[We asked Mars about Mars](README.md#see-mars-at-work) shows an earlier build using Auto mode to compare two NASA pages. The 16-second edit condenses a 48-second run. Neither duration measures v0.12.29 performance.
+
+---
+
+## Mars v0.12.27 changes and verification
 
 [Setup and modes](README.md) · [Source commit](https://github.com/Yashwanth-H-M/Mars-browser-agent/commit/4873ff2964088184108f6314b95b03d12f64c853) · [Merge into main](https://github.com/Yashwanth-H-M/Mars-browser-agent/pull/1)
 
-Mars v0.12.27 is the maintainer-approved stable release. The merged source is available on `main`, and the compiled extension is available from [GitHub Releases](https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/tag/v0.12.27).
+The maintainer approved [v0.12.27](https://github.com/Yashwanth-H-M/Mars-browser-agent/releases/tag/v0.12.27) as a stable release. The evidence below describes that historical build.
 
-## Changes since v0.12.26
+### Changes since v0.12.26
 
 | Area | What changed | Where to verify |
 | --- | --- | --- |
@@ -19,7 +47,7 @@ Mars v0.12.27 is the maintainer-approved stable release. The merged source is av
 
 The build retains earlier browser work on field readback, target checks, scoped follow-ups, drawing controls and interrupted-run recovery. See the [architecture guide](BLUEPRINT.md).
 
-## Evidence for the source commit
+### Evidence for the source commit
 
 - The offline suite passed **1,171 tests** and skipped **four live-provider tests**. It used scripted model replies and browser substitutes for integration cases.
 - [GitHub Actions](https://github.com/Yashwanth-H-M/Mars-browser-agent/actions/runs/52939321736) passed formatting, lint, type checking, tests and the extension build. Local uncached lint reported three warnings and zero errors.
@@ -27,9 +55,9 @@ The build retains earlier browser work on field readback, target checks, scoped 
 
 These results describe the named revision. They do not establish browser reliability, provider compatibility, payment detection coverage or a speed advantage.
 
-## Release acceptance and reproducible checks
+### Release acceptance and reproducible checks
 
-On December 31, 2026, the maintainer confirmed acceptance testing was complete and approved the release. The checklist below is retained for reproducibility in future releases; detailed individual native-test results were not added to this repository. The four live-provider skips above refer to the historical automated run.
+On December 31, 2026, the maintainer confirmed acceptance testing was complete and approved the release. The checklist below records how to repeat the checks. The repository does not include individual native-test results for this release. The four live-provider skips above refer to the historical automated run.
 
 Use a disposable profile and synthetic data. Record the browser version, extension revision, model, mode, site rule and observed outcome.
 
